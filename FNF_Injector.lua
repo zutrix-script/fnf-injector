@@ -33,6 +33,14 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.2.10
+      * ARMS: Shift turns MIXED ANIMATIONS on and off from anywhere
+        (either Shift key). Change it with the KEY button next to the
+        switch on the ARMS tab; it's saved with your settings and
+        shows in the keybind list. It still works when the game uses
+        Shift itself (shift lock, sprint), but never while you type
+        in chat or a text box.
+
     v7.2.9
       * CUTTER: after a reset it loads properly again. It waits for
         your new body, loads every note's animation, checks each one
@@ -314,7 +322,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.2.9"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.2.10"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -777,6 +785,8 @@ local Arms = {
     mixOn = true,
     mix = {},
     mixFade = 0.15,    -- seconds the layers take to leave once the pose ends
+    key = "LeftShift", -- turns MIXED ANIMATIONS on and off (either Shift counts)
+    refreshUI = nil, rebinding = false,
 
     enabled = false,   -- LOCAL AIM (below): only you see it
     -- Per note: which arm reaches out and where it points, seen from your
@@ -3100,6 +3110,7 @@ function Keys.rows()
     add(Ride.key, "Ride lock")
     add(Fly.key, "Fly")
     add(Fall.key, "Fall")
+    add(Arms.keyName(Arms.key), "Arms (mixed animations)")
     add(Keys.overlayKey, "This list")
     add(Keys.beatKey, "Beat zoom")
     add(Pose.dodgeKey, "Dodge animation")
@@ -3507,7 +3518,7 @@ function Save.collect()
         },
 
         arms = { enabled = Arms.enabled, firstPerson = Arms.firstPerson, dirs = Arms.dirs,
-                 mixOn = Arms.mixOn, mixFade = Arms.mixFade, mix = Arms.mix,
+                 key = Arms.key, mixOn = Arms.mixOn, mixFade = Arms.mixFade, mix = Arms.mix,
                  calm = Arms.calm, full = Arms.full, slowNps = Arms.slowNps, fastNps = Arms.fastNps,
                  window = Arms.window, blendIn = Arms.blendIn, fadeOut = Arms.fadeOut,
                  straighten = Arms.straighten },
@@ -11843,6 +11854,34 @@ function Arms.mixStop(fade)
     Arms.mixActive = {}
 end
 
+-- ---------- the ARMS key: MIXED ANIMATIONS on / off ----------
+-- Left and right Shift count as one key, so either works.
+function Arms.keyName(k)
+    if k == "LeftShift" or k == "RightShift" then return "Shift" end
+    return k
+end
+
+function Arms.isKey(kn)
+    return Arms.key ~= "" and not Arms.rebinding and Arms.keyName(kn) == Arms.keyName(Arms.key)
+end
+
+-- typing in a text box or the chat bar: never toggle
+function Arms.typing()
+    if UserInputService:GetFocusedTextBox() then return true end
+    local ok, focused = pcall(function()
+        return game:GetService("TextChatService").ChatInputBarConfiguration.IsFocused
+    end)
+    return ok and focused == true
+end
+
+function Arms.toggle()
+    Arms.mixOn = not Arms.mixOn
+    if not Arms.mixOn then Arms.mixStop() end
+    if Arms.refreshUI then pcall(Arms.refreshUI) end
+    F.notify(Arms.mixOn and "Arms on — your notes mix their layers in" or "Arms off — plain poses",
+        Arms.mixOn and "success" or "info")
+end
+
 -- TEST: one layer by itself, over whatever you're doing, for a moment
 function Arms.testLayer(slot)
     if not animator or slot.id == "" then
@@ -12405,6 +12444,12 @@ function F.onInput(input, gameProcessed)
     -- streak stuck on until you pressed that key again.
     if gameProcessed or UserInputService:GetFocusedTextBox() then
         if ended then F.releaseHeldRows(kn) end
+        -- The ARMS key is Shift, which games often take for shift lock or
+        -- sprint. That marks it "processed", so it still counts here,
+        -- unless you're typing.
+        if began and gameProcessed and not rebindingRow and Arms.isKey(kn) and not Arms.typing() then
+            Arms.toggle()
+        end
         return
     end
 
@@ -12445,6 +12490,9 @@ function F.onInput(input, gameProcessed)
 
         -- Fall keybind
         if kn == Fall.key then Fall.toggle() end
+
+        -- Arms keybind (MIXED ANIMATIONS on / off)
+        if Arms.isKey(kn) then Arms.toggle() end
 
         -- Boss battle cutscene keybind
         if kn == Boss.key then Boss.toggle() end
@@ -14864,7 +14912,7 @@ function F.buildTab_Arms(pages)
             set(not get())
             paint()
         end)
-        return b
+        return b, paint
     end
 
     heading("ARMS", 6, Color3.fromRGB(255,110,230))
@@ -14886,10 +14934,37 @@ function F.buildTab_Arms(pages)
     local y = 106
     F.makeDivider(pg, y, Color3.fromRGB(120,240,255))
     heading("MIXED ANIMATIONS: EVERYONE SEES THESE", y + 6, Color3.fromRGB(120,240,255))
-    onOff(8, y + 30, 190, function() return Arms.mixOn end, function(v)
+    local mixBtn, mixPaint = onOff(8, y + 30, 190, function() return Arms.mixOn end, function(v)
         Arms.mixOn = v
         if not v then Arms.mixStop() end
     end, "MIXED ANIMATIONS: ON", "MIXED ANIMATIONS: OFF")
+    Arms.refreshUI = function()
+        if mixBtn.Parent then mixPaint() end
+    end
+
+    -- the key that flips it from anywhere
+    F.makeLabel(pg, "KEY", UDim2.new(0,206,0,y+30), UDim2.new(0,30,0,26),
+        Color3.fromRGB(160,160,160), Enum.TextXAlignment.Left, 10)
+    local armsKeyBtn = F.makeBtn(pg, Arms.keyName(Arms.key), UDim2.new(0,238,0,y+30), UDim2.new(0,158,0,26),
+        Color3.fromRGB(25,35,48), nil, 10)
+    armsKeyBtn.MouseButton1Click:Connect(function()
+        if Arms.rebinding then return end
+        Arms.rebinding = true
+        armsKeyBtn.Text = "..."
+        armsKeyBtn.BackgroundColor3 = Color3.fromRGB(0,200,255)
+        local conn
+        conn = F.own(UserInputService.InputBegan:Connect(function(inp)
+            if inp.KeyCode and inp.KeyCode.Name ~= "Unknown" and not inp.KeyCode.Name:match("Mouse") then
+                conn:Disconnect()
+                Arms.key = inp.KeyCode.Name
+                armsKeyBtn.Text = Arms.keyName(Arms.key)
+                armsKeyBtn.BackgroundColor3 = Color3.fromRGB(25,35,48)
+                if Keys.refresh then Keys.refresh() end
+                -- the press that picked the key mustn't also flip the switch
+                task.delay(0.15, function() Arms.rebinding = false end)
+            end
+        end))
+    end)
     note("Every layer plays together with the note's pose. MIX %: how much of the result is the layer where it and the pose move the same joint (50 = half and half). AT %: the frame it freezes on, like a pose (blank = it plays through). MIX / OVER: blended into the pose, or laid on top of it. SPEED: more of it the faster you pose.",
         y + 60, 66)
 
