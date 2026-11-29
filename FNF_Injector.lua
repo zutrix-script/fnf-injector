@@ -33,6 +33,22 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.2.11
+      * SETTINGS > RP TUG-OF-WAR > PIN A LINE: pin a line where you
+        stand or click where it goes. It's a wall: you get pushed
+        back to YOUR LINE, stop dead on it, and only come off it when
+        you're hitting faster than them. THEIR LINE is the same for
+        your opponent: with their back on it their notes do nothing
+        until they hit faster. The tug runs straight between them.
+        Only you see the lines. FIGHT MODE can't push you over yours.
+      * SETTINGS > STABILIZER: if an object or a player knocks you off
+        your line, you glide back to your spot on it. A light touch
+        does nothing. It lets go while you walk, sit, ride, fly or
+        fall, or stand on something that moves.
+      * Tug-of-war moves never go faster than 40 studs a second.
+      * Fixed: after your target respawned twice, their notes stopped
+        pushing you.
+
     v7.2.10
       * ARMS: Shift turns MIXED ANIMATIONS on and off from anywhere
         (either Shift key). Change it with the KEY button next to the
@@ -322,7 +338,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.2.10"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.2.11"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -447,6 +463,7 @@ local Ghost = {
     dashDistance = 4,           -- studs
     dashHold     = 0.15,        -- seconds away, long enough for the server to pass it on
     dashGen      = 0,
+    dashUntil    = 0,           -- the dash is out until then (the tug's stabilizer waits for it)
     live         = {},          -- [model] = true for every afterimage on screen now
     liveGen      = 0,           -- bumps when one appears or goes
 }
@@ -1185,7 +1202,28 @@ local Tug = {
     zone    = 4,      -- studs from CLOSEST / FURTHEST where your moves start getting smaller
     glide   = 0.25,   -- seconds a move takes to (nearly) finish
     pending = 0,      -- live: studs still to glide (+ away from them, - toward them)
-    conn    = nil,
+    SPEED   = 40,     -- studs a second: no tug move is ever faster
+
+    -- the lines: pins.MINE / pins.THEIRS = { pos = on the floor, out = the way out behind them }
+    pins    = {},
+    show    = true,
+    faster  = 0.3,    -- notes a second you have to be ahead by to come off a line
+    WINDOW  = 2,      -- seconds of notes that count as how fast someone's hitting
+    myHits  = {}, oppHits = {},
+    wall    = nil,    -- live: the line the tug is stopped at, "MINE" / "THEIRS"
+    placing = nil, preview = nil,
+    vis     = {},
+    COL     = { MINE = Color3.fromRGB(0, 200, 255), THEIRS = Color3.fromRGB(255, 90, 120) },
+
+    -- the stabilizer
+    steady  = true,
+    light   = 18,     -- studs a second: a push slower than this does nothing
+    back    = 0.4,    -- seconds to glide back after a knock
+    LOST    = 40,     -- studs: knocked further than this, it lets go
+    spot    = nil, spotOf = nil,      -- live: where you belong, and whose body that was for
+    knockT  = nil, blockT = nil, last = nil,
+    walkT   = -10, offUntil = 0, errT = -10,
+    refreshUI = nil,
 }
 local targetAnimConn      = nil
 local targetCharAddedConn = nil
@@ -2970,6 +3008,7 @@ function Ghost.dash(dir)
     local snap = (Ghost.dashStyle == "TELEPORT")
     local outT, holdT, backT = 0.06, math.max(0.05, Ghost.dashHold), 0.1
     local t0 = os.clock()
+    Ghost.dashUntil = t0 + outT + holdT + backT + 0.1
     local applied = Vector3.new()
     task.spawn(function()
         while true do
@@ -3624,6 +3663,8 @@ function Save.collect()
             rpMode = rpModeEnabled,
             rpMove = rpMoveStep, rpBack = rpRetreatStep, rpMin = rpMinDistance, rpMax = rpMaxDistance,
             rpZone = Tug.zone, rpGlide = Tug.glide,
+            rpFaster = Tug.faster, rpLines = Tug.show,
+            rpSteady = Tug.steady, rpLight = Tug.light, rpBackTime = Tug.back,
         },
     }
 end
@@ -3941,6 +3982,11 @@ function Save.apply(d, silentUi)
         rpMaxDistance = math.clamp(num(f.rpMax, rpMaxDistance), 6, 60)
         Tug.zone      = math.clamp(num(f.rpZone, Tug.zone), 0.5, 10)
         Tug.glide     = math.clamp(num(f.rpGlide, Tug.glide), 0.05, 1)
+        Tug.faster    = math.clamp(num(f.rpFaster, Tug.faster), 0, 3)
+        Tug.light     = math.clamp(num(f.rpLight, Tug.light), 4, 40)
+        Tug.back      = math.clamp(num(f.rpBackTime, Tug.back), 0.1, 1.5)
+        if type(f.rpLines) == "boolean" then Tug.show = f.rpLines end
+        if type(f.rpSteady) == "boolean" then Tug.steady = f.rpSteady end
     end)
 
     -- anyone with a save file from before the tour existed isn't new
@@ -8128,6 +8174,7 @@ function Result.lose()
     if Fly.enabled then Fly.stop("lost the battle") end
     if Fall.on then Fall.stop("lost the battle") end
     root.Anchored = false
+    Tug.offUntil = os.clock() + Result.getUpAfter + 0.5     -- where you land is where you stay
 
     -- sitting pose
     if Result.sitTrack then pcall(function() Result.sitTrack:Stop(0) end) end
@@ -9943,7 +9990,20 @@ end
 --  you ease up to the edge instead of hitting it. Each move glides out
 --  on an exponential decay too, instead of jumping. Flat moves only;
 --  it stops at walls and sits out while you fly.
+--
+--  LINES: pin YOUR LINE behind you and THEIR LINE behind them. A line
+--  is a wall: you go at full steps until you reach it and stop dead,
+--  and you only come off it when you're hitting faster than they are.
+--  Their line works the same way round: with their back to it, their
+--  notes do nothing until they're the faster one. With a line pinned
+--  the whole tug runs along one straight line, square to it.
+--
+--  STABILIZER: remembers your spot on that line. A light touch does
+--  nothing; a real knock moves you, then you glide back to the spot.
+--  Only your own character ever moves, and never over Tug.SPEED.
 -- ============================================================
+function Tug.flat(v) return Vector3.new(v.X, 0, v.Z) end
+
 function Tug.roots()
     if not rpModeEnabled or not currentTarget or Fly.enabled or Fall.on then return nil, nil end
     local me = character and character:FindFirstChild("HumanoidRootPart")
@@ -9955,8 +10015,7 @@ end
 
 -- flat distance between you two, and the flat way from them to you
 function Tug.gap(me, them)
-    local d = me.Position - them.Position
-    local flat = Vector3.new(d.X, 0, d.Z)
+    local flat = Tug.flat(me.Position - them.Position)
     local dist = flat.Magnitude
     return dist, (dist > 1e-3) and (flat / dist) or Vector3.new(0, 0, 1)
 end
@@ -9966,63 +10025,497 @@ function Tug.ends()
     return lo, math.max(rpMaxDistance, lo + 1)
 end
 
+-- the flat way "back" for you once a line is pinned; nil with none
+function Tug.lineAxis()
+    local a, b = Tug.pins.MINE, Tug.pins.THEIRS
+    if a and b then
+        local d = Tug.flat(a.pos - b.pos)
+        if d.Magnitude > 1 then return d.Unit end
+    end
+    if a then return a.out end
+    if b then return b.out * -1 end
+    return nil
+end
+
+function Tug.axis(me, them)
+    local ax = Tug.lineAxis()
+    if ax then return ax end
+    local _, away = Tug.gap(me, them)
+    return away
+end
+
+-- room left from `pos`: to CLOSEST, to FURTHEST, to their line, to your
+-- line (the last two nil while that line isn't pinned)
+function Tug.rooms(pos, them, axis)
+    local rel = Tug.flat(pos - them.Position)
+    local u = rel:Dot(axis)
+    local side2 = math.max(rel:Dot(rel) - u * u, 0)     -- how far off to the side they are, squared
+    local lo, hi = Tug.ends()
+    local gapIn, gapOut = u - math.sqrt(math.max(lo * lo - side2, 0)), 0     -- level with them at most, never past
+    if side2 < hi * hi then gapOut = math.sqrt(hi * hi - side2) - u end
+    local mine, theirs = Tug.pins.MINE, Tug.pins.THEIRS
+    local lineIn = theirs and Tug.flat(pos - theirs.pos):Dot(axis) or nil
+    local lineBack = mine and Tug.flat(mine.pos - pos):Dot(axis) or nil
+    return gapIn, gapOut, lineIn, lineBack
+end
+
+-- whose line the tug is stopped at from `pos`: "MINE", "THEIRS" or nil
+function Tug.wallAt(pos, them, axis)
+    local gapIn, _, lineIn, lineBack = Tug.rooms(pos, them, axis)
+    if lineBack and lineBack < 0.15 then return "MINE" end
+    if lineIn then
+        if lineIn < 0.15 then return "THEIRS" end
+        -- they've got their back to it and you're right up against them
+        local theirBack = Tug.flat(them.Position - Tug.pins.THEIRS.pos):Dot(axis)
+        if theirBack < 1 and gapIn < 0.6 then return "THEIRS" end
+    end
+    return nil
+end
+
+-- ---------- who's hitting faster ----------
+-- Notes a second over the last WINDOW. Goes by the time between the notes,
+-- so two people tapping at the same speed come out equal whoever tapped
+-- last, and stays within a note of the plain count, so a quick double tap
+-- isn't a fast streak and stopping brings it down.
+function Tug.rate(list)
+    local now, W = os.clock(), Tug.WINDOW
+    while list[1] and now - list[1] > W do table.remove(list, 1) end
+    local n = #list
+    if n < 2 then return n / W end
+    return math.clamp((n - 1) / math.max(list[n] - list[1], 1e-3), (n - 1) / W, (n + 1) / W)
+end
+
+function Tug.hit(list)
+    table.insert(list, os.clock())
+    Tug.rate(list)
+end
+
+-- "MINE": are you hitting faster than them?  "THEIRS": are they?
+function Tug.beats(side)
+    local me, them = Tug.rate(Tug.myHits), Tug.rate(Tug.oppHits)
+    if side == "MINE" then return me > them + Tug.faster end
+    return them > me + Tug.faster
+end
+
+-- ---------- the moves ----------
+-- a share of the room left: the whole step far from the end, less and
+-- less the closer you get, so you never slam into it
+function Tug.soft(s, room)
+    if room <= 0.01 then return 0 end
+    return math.min(s, room * (1 - math.exp(-s / math.max(Tug.zone, 0.1))))
+end
+
 -- step > 0 moves you away from them, < 0 toward them
 function Tug.move(step)
     local me, them = Tug.roots()
     if not me or step == 0 then return end
-    local dist = Tug.gap(me, them)
-    local lo, hi = Tug.ends()
-    local at = dist + Tug.pending                   -- where the moves still gliding leave you
-    local room = (step > 0) and (hi - at) or (at - lo)
-    if room <= 0.01 then return end
-    -- a share of the room left: the whole step far from the end, less and
-    -- less the closer you get, so you never slam into it
+    local axis = Tug.axis(me, them)
+    local at = (Tug.spot or me.Position) + axis * Tug.pending      -- where the moves still gliding leave you
+    local gapIn, gapOut, lineIn, lineBack = Tug.rooms(at, them, axis)
+    local wall = Tug.wallAt(at, them, axis)
     local s = math.abs(step)
-    local amount = math.min(s, room * (1 - math.exp(-s / math.max(Tug.zone, 0.1))))
-    Tug.pending = Tug.pending + ((step > 0) and amount or -amount)
-    if not Tug.conn then
-        Tug.conn = F.own(RunService.Heartbeat:Connect(function(dt)
-            local ok, err = pcall(Tug.step, dt)
-            if not ok then
-                F.log("tug of war: " .. tostring(err))
-                Tug.pending = 0
-            end
-            if math.abs(Tug.pending) < 0.005 and Tug.conn then
-                Tug.conn:Disconnect()
-                Tug.conn, Tug.pending = nil, 0
-            end
-        end))
+    local amount
+    if step > 0 then
+        if wall == "THEIRS" and not Tug.beats("THEIRS") then return end
+        amount = lineBack and math.min(s, math.max(lineBack, 0)) or Tug.soft(s, gapOut)
+    else
+        if wall == "MINE" and not Tug.beats("MINE") then return end
+        amount = Tug.soft(s, gapIn)
+        if lineIn then amount = math.min(amount, math.max(lineIn, 0)) end
     end
+    if amount < 0.005 then return end
+    Tug.pending = Tug.pending + ((step > 0) and amount or -amount)
+end
+
+-- is something solid in the way? Waist and knee height, `pad` past the move.
+-- throughPlayers: don't count other players' bodies.
+function Tug.blocked(me, dir, dist, pad, throughPlayers)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local skip = { character }
+    if currentTarget and currentTarget.Character then table.insert(skip, currentTarget.Character) end
+    if throughPlayers then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then table.insert(skip, plr.Character) end
+        end
+    end
+    params.FilterDescendantsInstances = skip
+    pcall(function() params.RespectCanCollide = true end)
+    for _, h in ipairs({ 0, -1.5 }) do
+        if Workspace:Raycast(me.Position + Vector3.new(0, h, 0), dir * (dist + pad), params) then return true end
+    end
+    return false
 end
 
 -- every frame while a move is gliding: the same share of what's left
 function Tug.step(dt)
     local me, them = Tug.roots()
     if not me then
-        Tug.pending = 0
+        Tug.pending, Tug.wall = 0, nil
         return
     end
-    local k = 1 - math.exp(-math.clamp(dt, 0, 0.1) * 3 / math.max(Tug.glide, 0.03))
-    local mv = Tug.pending * k
-    Tug.pending = Tug.pending - mv
-    -- never past either end, whatever else moved you two in between
-    local dist, away = Tug.gap(me, them)
-    local lo, hi = Tug.ends()
-    mv = math.clamp(dist + mv, math.min(lo, dist), math.max(hi, dist)) - dist
-    if math.abs(mv) < 1e-4 then return end
-    -- a wall in the way: stop there
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { character, currentTarget.Character }
-    pcall(function() params.RespectCanCollide = true end)
-    if Workspace:Raycast(me.Position, away * (mv + ((mv > 0) and 1.5 or -1.5)), params) then
+    local axis = Tug.axis(me, them)
+    if math.abs(Tug.pending) < 0.005 then
         Tug.pending = 0
-        return
+    else
+        local k = 1 - math.exp(-dt * 3 / math.max(Tug.glide, 0.03))
+        local mv = math.clamp(Tug.pending * k, -Tug.SPEED * dt, Tug.SPEED * dt)
+        Tug.pending = Tug.pending - mv
+        -- never past either end, whatever else moved you two in between
+        local gapIn, gapOut, lineIn, lineBack = Tug.rooms(Tug.spot or me.Position, them, axis)
+        if mv > 0 then
+            mv = math.min(mv, math.max(lineBack or gapOut, 0))
+        else
+            mv = -math.min(-mv, math.max(math.min(gapIn, lineIn or math.huge), 0))
+        end
+        if math.abs(mv) > 1e-4 then
+            local dir = axis * ((mv > 0) and 1 or -1)
+            if not Tug.knockT and Tug.blocked(me, dir, math.abs(mv), 1.5) then
+                Tug.pending = 0                 -- a wall in the way: stop there
+            else
+                if Tug.spot then Tug.spot = Tug.spot + axis * mv end
+                -- knocked off it right now: the spot moves on, and going back takes you there
+                if not Tug.knockT then me.CFrame = me.CFrame + axis * mv end
+            end
+        end
     end
-    me.CFrame = me.CFrame + away * mv
+    local wall = Tug.wallAt(Tug.spot or me.Position, them, axis)
+    if wall and wall ~= Tug.wall and Tug.vis[wall] then Tug.vis[wall].flash = 1 end
+    Tug.wall = wall
 end
 
+-- trims a push so it doesn't carry you over your line
+function Tug.limit(from, push)
+    local ax, mine = Tug.lineAxis(), Tug.pins.MINE
+    if not (rpModeEnabled and ax and mine) then return push end
+    local along = push:Dot(ax)
+    local room = math.max(Tug.flat(mine.pos - from):Dot(ax), 0)
+    if along <= room then return push end
+    return push * (room / along)
+end
+
+-- this script moved you on purpose: your spot comes along
+function Tug.shift(v)
+    if Tug.spot then Tug.spot = Tug.spot + v end
+    if Tug.last then Tug.last = Tug.last + v end
+end
+
+-- ---------- STABILIZER ----------
+function Tug.letGo()
+    Tug.spot, Tug.knockT, Tug.blockT, Tug.last = nil, nil, nil, nil
+end
+
+-- why it keeps out of it right now: "drop" forgets your spot (you, or
+-- something carrying you, chose to move), "wait" keeps it for later
+function Tug.keepOut(me, hum, now)
+    if hum.Health <= 0 or me.Anchored or hum.Sit or now < Tug.offUntil
+        or Fly.enabled or Fall.on or Ride.enabled or me.AssemblyRootPart ~= me then
+        return "drop"
+    end
+    -- walking (locked legs don't count: the keys do nothing then)
+    if hum.MoveDirection.Magnitude > 0.1 and hum.WalkSpeed > 0.5 then Tug.walkT = now end
+    if now - Tug.walkT < 0.25 then return "drop" end
+    local st = hum:GetState()
+    local S = Enum.HumanoidStateType
+    if st == S.Climbing or st == S.Swimming then return "drop" end
+    if hum.PlatformStand or st == S.Ragdoll or st == S.FallingDown or st == S.GettingUp or st == S.Physics
+        or now < Ghost.dashUntil or hum.FloorMaterial == Enum.Material.Air then
+        return "wait"
+    end
+    -- standing on something that moves: it carries you
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { character }
+    pcall(function() params.RespectCanCollide = true end)
+    local hit = Workspace:Raycast(me.Position, Vector3.new(0, -6, 0), params)
+    if hit and Tug.flat(hit.Instance:GetVelocityAtPosition(hit.Position)).Magnitude > 1 then return "drop" end
+    return nil
+end
+
+-- would this step put you closer to your target than you may be?
+function Tug.tooClose(pos, delta)
+    local tc = currentTarget and currentTarget.Character
+    local them = tc and tc:FindFirstChild("HumanoidRootPart")
+    if not them then return false end
+    local near = rpMinDistance
+    if proximityBlockEnabled then near = math.max(near, proximityBlockDist) end
+    local was = Tug.flat(pos - them.Position).Magnitude
+    local is = Tug.flat(pos + delta - them.Position).Magnitude
+    return is < near and is < was
+end
+
+function Tug.hold(dt)
+    local me = character and character:FindFirstChild("HumanoidRootPart")
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    if not Tug.steady or not me or not hum then
+        Tug.letGo()
+        return
+    end
+    local now, pos = os.clock(), me.Position
+    local out = Tug.keepOut(me, hum, now)
+    if out == "drop" or Tug.spotOf ~= me then
+        Tug.letGo()
+        Tug.spotOf = me
+        return
+    end
+    if not Tug.spot then
+        if not out then Tug.spot = pos end
+        return
+    end
+
+    local off = Tug.flat(Tug.spot - pos)          -- the way back to your spot
+    local d = off.Magnitude
+    local jump = Tug.last and Tug.flat(pos - Tug.last).Magnitude or 0
+    if jump > math.max(15, 400 * dt) or d > Tug.LOST then
+        Tug.letGo()                               -- the game moved you somewhere else, or you're too far gone
+        return
+    end
+    local vel = me.AssemblyLinearVelocity
+    local speed = Tug.flat(vel).Magnitude
+    if speed >= Tug.light then Tug.knockT = now end       -- a real knock
+    if out == "wait" then return end                      -- on the floor or in the air: get up / land first
+    if math.abs(pos.Y - Tug.spot.Y) > 8 then
+        Tug.letGo()                               -- you landed on another level
+        return
+    end
+    if not Tug.knockT and d > 2.5 then Tug.knockT = now end   -- shoved that far, slowly: same thing
+    if d < 1 then Tug.spot = Vector3.new(Tug.spot.X, pos.Y, Tug.spot.Z) end
+
+    local dir = (d > 1e-4) and (off / d) or Vector3.new(0, 0, 1)
+    local stay = Vector3.new(0, vel.Y, 0)
+    if Tug.knockT then
+        local since = now - Tug.knockT
+        -- let the knock land before pulling out of it
+        if since < 0.15 or (speed > 6 and since < 0.8) then return end
+        if d < 0.05 then
+            Tug.knockT, Tug.blockT = nil, nil
+            return
+        end
+        local go = d * (1 - math.exp(-dt * 3 / math.max(Tug.back, 0.05)))
+        go = math.min(math.max(go, math.min(d, 3 * dt)), Tug.SPEED * dt)
+        if Tug.tooClose(pos, dir * go) or Tug.blocked(me, dir, go, 1.3) then
+            Tug.blockT = Tug.blockT or now        -- someone or something's in the way: wait for it
+            if now - Tug.blockT > 8 then Tug.letGo() end
+            return
+        end
+        Tug.blockT = nil
+        me.CFrame = me.CFrame + dir * go
+        me.AssemblyLinearVelocity = stay
+    elseif d > 0.02 then
+        -- a light touch: you don't move
+        local go = math.min(d, Tug.SPEED * dt)
+        if Tug.tooClose(pos, dir * go) or Tug.blocked(me, dir, go, 1.05, true) then return end
+        me.CFrame = me.CFrame + dir * go
+        if speed > 0.5 then me.AssemblyLinearVelocity = stay end
+    end
+end
+
+-- ---------- pinning a line ----------
+-- the floor under a point
+function Tug.ground(point)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local skip = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then table.insert(skip, plr.Character) end
+    end
+    params.FilterDescendantsInstances = skip
+    local hit = Workspace:Raycast(point + Vector3.new(0, 2, 0), Vector3.new(0, -80, 0), params)
+    return hit and hit.Position or point
+end
+
+-- a line through `point`, square to the way between you two
+function Tug.lineAt(side, point)
+    local me = character and character:FindFirstChild("HumanoidRootPart")
+    local tc = currentTarget and currentTarget.Character
+    local them = tc and tc:FindFirstChild("HumanoidRootPart")
+    local out = Vector3.new(0, 0, 0)               -- the way out, behind whoever's line it is
+    if side == "MINE" then
+        if them then out = Tug.flat(point - them.Position) end
+        if out.Magnitude < 1 and me then out = Tug.flat(point - me.Position) end
+        if out.Magnitude < 1 and me then out = Tug.flat(me.CFrame.LookVector) * -1 end
+    else
+        if me then out = Tug.flat(point - me.Position) end
+        if out.Magnitude < 1 and me then out = Tug.flat(me.CFrame.LookVector) end
+    end
+    if out.Magnitude < 1e-3 then out = Vector3.new(0, 0, 1) end
+    return { pos = Tug.ground(point), out = out.Unit }
+end
+
+function Tug.setPin(side, pin)
+    Tug.pins[side] = pin
+    Tug.wall = nil
+    Tug.placing, Tug.preview = nil, nil
+    if pin then
+        F.notify(((side == "MINE") and "Your line" or "Their line") .. " is pinned"
+            .. (rpModeEnabled and "" or " — turn RP MODE on to use it"), rpModeEnabled and "success" or "warn")
+    end
+    if Tug.refreshUI then Tug.refreshUI() end
+end
+
+function Tug.pinHere(side)
+    local who = character
+    if side == "THEIRS" then who = currentTarget and currentTarget.Character end
+    local root = who and who:FindFirstChild("HumanoidRootPart")
+    if not root then
+        F.notify((side == "THEIRS") and "Pick a target first" or "No character yet", "warn")
+        return
+    end
+    Tug.setPin(side, Tug.lineAt(side, root.Position))
+end
+
+-- CLICK TO PLACE: the line follows the pointer until you click
+function Tug.startPlacing(side)
+    if Tug.placing == side then side = nil end      -- pressed again: never mind
+    Tug.placing, Tug.preview = side, nil
+    if side then F.notify("Click the floor where the line goes. Right-click cancels.", "info") end
+    if Tug.refreshUI then Tug.refreshUI() end
+end
+
+function Tug.aim(ray)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { character }
+    local hit = Workspace:Raycast(ray.Origin, ray.Direction * 500, params)
+    return hit and (hit.Position + hit.Normal * 0.3) or nil
+end
+
+F.own(UserInputService.InputBegan:Connect(function(input, taken)
+    local side = Tug.placing
+    if not side or taken then return end
+    local kind, cam = input.UserInputType, Workspace.CurrentCamera
+    if kind == Enum.UserInputType.MouseButton2 then
+        Tug.startPlacing(side)
+        return
+    end
+    local ray
+    if kind == Enum.UserInputType.MouseButton1 then
+        local m = UserInputService:GetMouseLocation()
+        ray = cam:ViewportPointToRay(m.X, m.Y)
+    elseif kind == Enum.UserInputType.Touch then
+        ray = cam:ScreenPointToRay(input.Position.X, input.Position.Y)
+    else
+        return
+    end
+    local point = Tug.aim(ray)
+    if point then
+        Tug.setPin(side, Tug.lineAt(side, point))
+    else
+        F.notify("Nothing there to pin it to", "warn")
+    end
+end))
+
+-- ---------- the lines, on your screen only ----------
+function Tug.dropVis(side)
+    local v = Tug.vis[side]
+    Tug.vis[side] = nil
+    if v then pcall(function() v.holder:Destroy() end) end
+end
+
+function Tug.makeVis(side)
+    local v = { holder = F.own(Instance.new("Folder")), flash = 0 }
+    v.holder.Name = "FNFTugLine"
+    local function part(size, see)
+        local p = Instance.new("Part")
+        p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.CastShadow = true, false, false, false, false
+        p.Material = Enum.Material.Neon
+        p.Color = Tug.COL[side]
+        p.Size, p.Transparency = size, see
+        p.Parent = v.holder
+        return p
+    end
+    v.strip = part(Vector3.new(16, 0.15, 0.5), 0.1)
+    v.sheet = part(Vector3.new(16, 7, 0.1), 0.9)
+    local bb = Instance.new("BillboardGui")
+    bb.Size = UDim2.new(0, 260, 0, 44)
+    bb.StudsOffsetWorldSpace = Vector3.new(0, 4.6, 0)
+    bb.AlwaysOnTop, bb.LightInfluence, bb.MaxDistance = true, 0, 150
+    bb.Adornee = v.sheet
+    local l = Instance.new("TextLabel")
+    l.Size, l.BackgroundTransparency = UDim2.new(1, 0, 1, 0), 1
+    l.FontFace, l.TextSize = Funk.FONT, 18
+    l.TextColor3 = Tug.COL[side]
+    l.TextStrokeTransparency, l.TextStrokeColor3 = 0.2, Color3.new(0, 0, 0)
+    l.Text = ""
+    l.Parent = bb
+    bb.Parent = v.sheet
+    v.label = l
+    v.holder.Parent = Workspace
+    Tug.vis[side] = v
+    return v
+end
+
+function Tug.lineText(side)
+    if Tug.wall ~= side then return (side == "MINE") and "YOUR LINE" or "THEIR LINE" end
+    local a, b = Tug.rate(Tug.myHits), Tug.rate(Tug.oppHits)
+    local who = Tug.beats(side) and "BREAKING OFF" or ((side == "MINE") and "HIT FASTER" or "THEY'RE STUCK")
+    return string.format("%s\nyou %.1f/s   them %.1f/s", who, a, b)
+end
+
+function Tug.draw(dt)
+    if Tug.placing then
+        local cam, m = Workspace.CurrentCamera, UserInputService:GetMouseLocation()
+        local point = cam and Tug.aim(cam:ViewportPointToRay(m.X, m.Y))
+        Tug.preview = point and Tug.lineAt(Tug.placing, point) or nil
+    end
+    local ax = Tug.lineAxis()
+    for side in pairs(Tug.COL) do
+        local pin = Tug.pins[side]
+        if not (Tug.show and rpModeEnabled) then pin = nil end
+        local ghost = (Tug.placing == side) and Tug.preview or nil
+        local at = ghost or pin
+        if not at then
+            if Tug.vis[side] then Tug.dropVis(side) end
+        else
+            local v = Tug.vis[side]
+            if not v or not v.strip.Parent then v = Tug.makeVis(side) end
+            local out = ghost and ghost.out or ax or at.out
+            if v.pos ~= at.pos or v.out ~= out then
+                v.pos, v.out = at.pos, out
+                local cf = CFrame.lookAt(at.pos, at.pos + out)
+                v.strip.CFrame = cf + Vector3.new(0, 0.1, 0)
+                v.sheet.CFrame = cf + Vector3.new(0, 3.5, 0)
+            end
+            v.flash = math.max(v.flash - dt * 2.5, (Tug.wall == side) and 0.35 or 0)
+            v.sheet.Transparency = 0.9 - 0.5 * v.flash
+            local now = os.clock()
+            if now - (v.textT or 0) > 0.2 then
+                v.textT = now
+                v.label.Text = ghost and "click to pin it" or Tug.lineText(side)
+            end
+        end
+    end
+end
+
+-- ---------- every frame ----------
+function Tug.tick(dt)
+    dt = math.clamp(dt, 0, 0.1)
+    if rpModeEnabled and currentTarget then
+        Tug.hold(dt)
+        Tug.step(dt)
+        local me = character and character:FindFirstChild("HumanoidRootPart")
+        Tug.last = me and me.Position or nil
+    else
+        if Tug.spot then Tug.letGo() end
+        Tug.pending, Tug.wall = 0, nil
+    end
+    if Tug.placing or next(Tug.pins) or next(Tug.vis) then Tug.draw(dt) end
+end
+
+F.own(RunService.Heartbeat:Connect(function(dt)
+    local ok, err = pcall(Tug.tick, dt)
+    if not ok then
+        Tug.pending = 0
+        Tug.letGo()
+        if os.clock() - Tug.errT > 5 then
+            Tug.errT = os.clock()
+            F.log("tug of war: " .. tostring(err))
+        end
+    end
+end))
+
 function F.triggerRetreat()
+    Tug.hit(Tug.oppHits)
     Tug.move(rpRetreatStep)
 end
 
@@ -10055,7 +10548,7 @@ function F.startWatchingTargetAnims()
 
     if currentTarget.Character then bindAnimator(currentTarget.Character) end
     targetCharAddedConn = F.own(currentTarget.CharacterAdded:Connect(function(newChar)
-        F.stopWatchingTargetAnims()
+        if targetAnimConn then targetAnimConn:Disconnect(); targetAnimConn = nil end
         bindAnimator(newChar)
     end))
 end
@@ -10082,6 +10575,7 @@ function F.setTargetPlayer(partialName)
 end
 
 function F.triggerRPMovement()
+    Tug.hit(Tug.myHits)
     Tug.move(-rpMoveStep)
 end
 
@@ -10630,8 +11124,12 @@ function F.fightPush(whoRoot, awayFromRoot, studs)
     local diff = whoRoot.Position - awayFromRoot.Position
     local flat = Vector3.new(diff.X, 0, diff.Z)
     if flat.Magnitude < 0.001 then flat = Vector3.new(0, 0, 1) end
-    local push = math.min(studs, FS.momentumCap)
-    whoRoot.CFrame = whoRoot.CFrame + (flat.Unit * push)
+    local push = flat.Unit * math.min(studs, FS.momentumCap)
+    if character and whoRoot:IsDescendantOf(character) then
+        push = Tug.limit(whoRoot.Position, push)     -- YOUR LINE stops this too
+        Tug.shift(push)
+    end
+    whoRoot.CFrame = whoRoot.CFrame + push
 end
 
 F.deactivateFight = function()
@@ -19443,14 +19941,23 @@ function F.buildTab_Copy(pages)
 end
 
 -- ============================================================
--- ── SETTINGS: RP TUG-OF-WAR sliders ──
+-- ── SETTINGS: RP TUG-OF-WAR sliders, lines and stabilizer ──
 -- ============================================================
+-- returns the y the next section starts at
 function F.buildTugUI(pg, y)
     local C = Color3.fromRGB
-    local help = F.makeLabel(pg, "You never get closer than CLOSEST or further than FURTHEST. Near either end each note moves you less and less (exponential), so you ease into the edge. Moves glide, stop at walls, and sit out while you fly.",
-        UDim2.new(0,8,0,y), UDim2.new(1,-16,0,30), C(130,130,150), Enum.TextXAlignment.Left, 9)
-    help.TextWrapped = true
-    help.TextYAlignment = Enum.TextYAlignment.Top
+    local GREY, OFF, ON, PINK = C(130,130,150), C(35,35,55), C(60,190,120), C(255,80,180)
+    local function help(text, atY, h)
+        local l = F.makeLabel(pg, text, UDim2.new(0,8,0,atY), UDim2.new(1,-16,0,h), GREY, Enum.TextXAlignment.Left, 9)
+        l.TextWrapped = true
+        l.TextYAlignment = Enum.TextYAlignment.Top
+    end
+    local function title(text, atY, col)
+        F.makeDivider(pg, atY, col)
+        F.makeLabel(pg, text, UDim2.new(0,8,0,atY+6), UDim2.new(1,-16,0,20), col, Enum.TextXAlignment.Left, 12)
+    end
+
+    help("You never get closer than CLOSEST or further than FURTHEST. Near either end each note moves you less and less (exponential), so you ease into the edge. Moves glide, stop at walls, and sit out while you fly.", y, 30)
     y = y + 34
 
     local col = 0
@@ -19458,7 +19965,7 @@ function F.buildTugUI(pg, y)
         local x = (col == 0) and 8 or 206
         F.makeLabel(pg, label, UDim2.new(0,x,0,y), UDim2.new(0,138,0,16), C(160,160,160), Enum.TextXAlignment.Left, 9)
         local v = F.makeLabel(pg, string.format(fmt, get()), UDim2.new(0,x+138,0,y), UDim2.new(0,52,0,16),
-            C(255,80,180), Enum.TextXAlignment.Right, 9)
+            PINK, Enum.TextXAlignment.Right, 9)
         F.regText(v)
         F.makeSlider(pg, UDim2.new(0,x,0,y+18), UDim2.new(0,190,0,12), minV, maxV, get(), function(val)
             set(val)
@@ -19480,7 +19987,70 @@ function F.buildTugUI(pg, y)
     slider("GLIDE TIME (s)", 0.05, 1, "%.2f",
         function() return Tug.glide end, function(val) Tug.glide = val end)
 
-    local status = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,16), C(160,160,180), Enum.TextXAlignment.Left, 9)
+    local status = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,28), C(160,160,180), Enum.TextXAlignment.Left, 9)
+    status.TextWrapped = true
+    status.TextYAlignment = Enum.TextYAlignment.Top
+    y = y + 38
+
+    -- ── lines ──
+    title("📍 PIN A LINE", y, C(0,200,255))
+    help("A line is a wall for the tug. You stop dead on YOUR LINE and only come off it when you're hitting faster than them. With their back on THEIR LINE it's the same for them. YOUR LINE replaces FURTHEST, and the tug runs dead straight. Walking isn't blocked; only you see the lines.", y+28, 44)
+    y = y + 78
+    local pinBtns = {}
+    for _, r in ipairs({ { "MINE", "YOUR LINE", "WHERE I AM" }, { "THEIRS", "THEIR LINE", "WHERE THEY ARE" } }) do
+        local side = r[1]
+        local name = F.makeLabel(pg, r[2], UDim2.new(0,8,0,y), UDim2.new(0,86,0,26), Tug.COL[side], Enum.TextXAlignment.Left, 10)
+        local here = F.makeBtn(pg, r[3], UDim2.new(0,98,0,y), UDim2.new(0,106,0,26), OFF, nil, 9)
+        local click = F.makeBtn(pg, "CLICK TO PLACE", UDim2.new(0,210,0,y), UDim2.new(0,106,0,26), OFF, nil, 9)
+        local clear = F.makeBtn(pg, "CLEAR", UDim2.new(0,322,0,y), UDim2.new(0,74,0,26), C(170,35,35), nil, 9)
+        here.MouseButton1Click:Connect(function() Tug.pinHere(side) end)
+        click.MouseButton1Click:Connect(function() Tug.startPlacing(side) end)
+        clear.MouseButton1Click:Connect(function() Tug.setPin(side, nil) end)
+        pinBtns[side] = { name = name, click = click, text = r[2] }
+        y = y + 32
+    end
+    y = y + 4
+    local showBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y+2), UDim2.new(0,190,0,28), OFF, nil, 9)
+    showBtn.MouseButton1Click:Connect(function()
+        Tug.show = not Tug.show
+        Tug.refreshUI()
+    end)
+    col = 1
+    slider("FASTER BY (notes/s)", 0, 3, "%.1f",
+        function() return Tug.faster end, function(val) Tug.faster = val end)
+    y = y + 4
+
+    -- ── stabilizer ──
+    title("⚓ STABILIZER", y, C(120,220,160))
+    help("If an object or a player knocks you off your line, you glide back to your spot on it. A light touch does nothing. Walk and it lets go: where you stop is your new spot. Works while RP MODE is on with a target.", y+28, 30)
+    y = y + 64
+    local steadyBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,190,0,28), OFF, nil, 10)
+    steadyBtn.MouseButton1Click:Connect(function()
+        Tug.steady = not Tug.steady
+        Tug.refreshUI()
+    end)
+    local steadyLbl = F.makeLabel(pg, "", UDim2.new(0,206,0,y), UDim2.new(0,190,0,28), C(160,160,180), Enum.TextXAlignment.Left, 9)
+    y = y + 36
+    slider("LIGHT TOUCH UNDER (studs/s)", 4, 40, "%.0f",
+        function() return Tug.light end, function(val) Tug.light = val end)
+    slider("GO BACK TIME (s)", 0.1, 1.5, "%.2f",
+        function() return Tug.back end, function(val) Tug.back = val end)
+
+    Tug.refreshUI = function()
+        if not showBtn.Parent then return end
+        for side, b in pairs(pinBtns) do
+            b.name.Text = b.text .. (Tug.pins[side] and " ●" or "")
+            local on = (Tug.placing == side)
+            b.click.Text = on and "CLICK THE FLOOR" or "CLICK TO PLACE"
+            b.click.BackgroundColor3 = on and C(70,120,255) or OFF
+        end
+        showBtn.Text = Tug.show and "SHOW LINES: ON" or "SHOW LINES: OFF"
+        showBtn.BackgroundColor3 = Tug.show and ON or OFF
+        steadyBtn.Text = Tug.steady and "STABILIZER: ON" or "STABILIZER: OFF"
+        steadyBtn.BackgroundColor3 = Tug.steady and ON or OFF
+    end
+    Tug.refreshUI()
+
     task.spawn(function()
         while F.alive do
             task.wait(0.25)
@@ -19495,14 +20065,28 @@ function F.buildTugUI(pg, y)
                 local me, them = Tug.roots()
                 if me then
                     local lo, hi = Tug.ends()
-                    status.Text = string.format("%s is %.1f studs away  ·  closest %.1f  ·  furthest %.0f",
-                        currentTarget.DisplayName, (Tug.gap(me, them)), lo, hi)
+                    status.Text = string.format("%s is %.1f studs away  ·  closest %.1f  ·  furthest %s\nhitting: you %.1f/s, them %.1f/s",
+                        currentTarget.DisplayName, (Tug.gap(me, them)), lo,
+                        Tug.pins.MINE and "is your line" or string.format("%.0f", hi),
+                        Tug.rate(Tug.myHits), Tug.rate(Tug.oppHits))
                 else
                     status.Text = "waiting for your characters"
                 end
             end
+            if not Tug.steady then
+                steadyLbl.Text = ""
+            elseif not (rpModeEnabled and currentTarget) then
+                steadyLbl.Text = "waiting for RP MODE and a target"
+            elseif Tug.blockT then
+                steadyLbl.Text = "something's in the way"
+            elseif Tug.knockT then
+                steadyLbl.Text = "knocked: going back"
+            else
+                steadyLbl.Text = Tug.spot and "holding your spot" or "let go while you move"
+            end
         end
     end)
+    return y + 8
 end
 
 function F.buildTab_Settings(pages)
@@ -19592,14 +20176,14 @@ function F.buildTab_Settings(pages)
         F.setTargetPlayer(targetBox.Text)
     end)
 
-    F.buildTugUI(pg6, 490)
+    local spY = F.buildTugUI(pg6, 490)
 
-    -- spacing owns 680 through ~1290
-    F.buildSpacingUI(pg6, 680)
+    -- spacing owns the next 610 or so
+    F.buildSpacingUI(pg6, spY)
     -- ============================================================
     -- ── SAVE / LOAD ──
     -- ============================================================
-    local svY = 1330
+    local svY = spY + 650
     F.makeDivider(pg6, svY, Color3.fromRGB(120,220,160))
     local svTitle = F.makeLabel(pg6, "SAVE / LOAD", UDim2.new(0,8,0,svY+6),
         UDim2.new(1,-16,0,20), Color3.fromRGB(120,220,160), Enum.TextXAlignment.Left, 12)
