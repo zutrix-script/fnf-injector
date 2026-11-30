@@ -5,7 +5,7 @@
     ║  + Idle BPM Speed Control                             ║
     ║  + Themes                                             ║
     ║  + Hold-to-Loop + Weighted Alt Animations (per bind)  ║
-    ║  + Dynamic Spacing System (search/toggle/presets)     ║
+    ║  + Stage Step (step up when you sing, shake)          ║
     ║  + Full Silhouette Mode (CAM tab)                     ║
     ║  + NEW: Safe re-inject + UNLOAD (title bar)           ║
     ║  + NEW: Real FNF arrows, notes, splashes and icons    ║
@@ -32,6 +32,19 @@
     from under its arrow, and holding builds health, faster the
     longer you hold.
     Sprites are local files made by the scripts in tools/.
+
+    v7.3.0
+      * NEW MENU: the tabs are retro capsules down the left, on a curve.
+        Click one and its page slides in on the right. BACK, the
+        microphone, or the same tab again takes you back to your
+        character, who stands there and poses along with you. A tab's
+        light is on while something in it is running.
+      * SETTINGS > STAGE STEP (was DYNAMIC SPACING): sing and you step
+        up toward them, stopping a quarter of the way short of the
+        middle. Same for your opponent, on your screen. Go quiet and
+        you step back. Your step no longer pins your character.
+      * STAGE STEP > SHAKE WHEN BOTH FAST: both characters shake while
+        you're both hitting fast (off until you turn it on).
 
     v7.2.12
       * FLY tab > FACE TO FACE: LEFT goes forward, toward them, and
@@ -343,7 +356,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.2.12"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.3.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -961,7 +974,7 @@ local Menu = {
     auto  = true,   -- shrink to fit small screens (phones), never grow past normal
     scale = 1,      -- your own size on top of that
     main = nil, scaleObj = nil, current = 1, clamping = false,
-    W = 440, H = 620,
+    W = 930, H = 580,
 }
 
 -- ============================================================
@@ -1333,7 +1346,6 @@ local Funk = {
     TAG    = Font.new("rbxasset://fonts/families/PermanentMarker.json"),   -- the graffiti tag in the backdrop only
 
     YELLOW = Color3.fromRGB(255, 218, 64),
-    MENU   = Color3.fromRGB(255, 222, 92),    -- the title bar, the menu's yellow
     CYAN   = Color3.fromRGB(0, 229, 255),
     PURPLE = Color3.fromRGB(176, 76, 255),
     PINK   = Color3.fromRGB(255, 72, 196),
@@ -1348,8 +1360,9 @@ local Funk = {
     -- live
     main = nil, loop = nil, t = 0, mono = false,
     rim = nil, rimGrad = nil, bodyGrad = nil, pattern = nil,
-    titleBar = nil, titleText = nil, titleScale = nil, stripes = nil, sheen = nil,
+    titleBar = nil, titleText = nil, titleScale = nil,
     sweep = nil, activeScale = nil,
+    list = nil, sheet = nil, sheetOpen = false, hero = nil, corner = nil, words = nil,
     noSkin = {}, pending = {}, flushing = false, fitQ = {},
 }
 Funk.TAB_COLORS = { Funk.PINK, Funk.CYAN, Funk.GREEN, Funk.RED, Funk.YELLOW }
@@ -1363,7 +1376,7 @@ do
     Funk.edges    = weak()   -- button -> its rim
     Funk.hover    = weak()   -- button -> the pointer is on it
     Funk.txt      = weak()   -- button -> the text colour its builder chose
-    Funk.tabs     = weak()   -- tab button -> { col, edge, scale, active, hover }
+    Funk.tabs     = weak()   -- tab button -> its pieces
     Funk.dividers = weak()   -- section dividers (F.makeDivider)
     Funk.pages    = weak()   -- the tab pages
     Funk.backs    = weak()   -- page -> the frame its section panels sit in
@@ -3645,10 +3658,12 @@ function Save.collect()
                  untilNext = Hold.untilNext },
 
         spacing = {
-            enabled = SPACING.enabled, stepIn = SPACING.stepIn, bothBonus = SPACING.bothBonus,
+            enabled = SPACING.enabled, quarter = SPACING.quarter, hop = SPACING.hop,
             stepTime = SPACING.stepTime, returnDelay = SPACING.returnDelay,
             returnTime = SPACING.returnTime, minGap = SPACING.minGap,
             stepEase = SPACING.stepEase, returnEase = SPACING.returnEase,
+            showThem = SPACING.showThem, shake = SPACING.shake,
+            shakeAt = SPACING.shakeAt, shakeAmt = SPACING.shakeAmt,
         },
 
         ghost = { window = Ghost.window, life = Ghost.life, distance = Ghost.distance,
@@ -3897,7 +3912,13 @@ function Save.apply(d, silentUi)
             if d.portraits.spot == "BESIDE" or d.portraits.spot == "ON" then Health.portraitSpot = d.portraits.spot end
         end
     end)
-    sec("spacing", function() copyInto(SPACING, d.spacing) end)
+    sec("spacing", function()
+        copyInto(SPACING, d.spacing)
+        SPACING.quarter = math.clamp(SPACING.quarter, 0.05, 0.45)
+        SPACING.hop = math.clamp(SPACING.hop, 0, 2)
+        SPACING.shakeAt = math.clamp(SPACING.shakeAt, 1, 8)
+        SPACING.shakeAmt = math.clamp(SPACING.shakeAmt, 0.02, 0.5)
+    end)
     sec("chaos",   function() copyInto(Chaos, d.chaos, { enabled = true }) end)
     sec("sil",     function() copyInto(SilFX, d.sil) end)
     sec("split",   function() copyInto(Split, d.split, { enabled = true }) end)
@@ -6633,10 +6654,6 @@ function Fall.start()
     end
     if Fly.enabled then Fly.stop("falling instead") end
     if Ride.enabled then Ride.unlock("falling instead") end
-    -- SPACING pins you while you step in: let go first
-    pcall(function()
-        if spacing and spacing.A and spacing.A.anchored then spacing:_goHome(spacing.A, true) end
-    end)
     if root.Anchored then
         F.notify("Something has your character pinned in place, so FALL can't move it", "warn")
         return false
@@ -7419,7 +7436,8 @@ function Intro.pulseTab(name)
     local s = Instance.new("UIStroke")
     s.Name = "TourPulse"
     s.Color = Color3.fromRGB(255, 220, 90)
-    s.Thickness = 2
+    s.Thickness = 4
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     s.Parent = btn
     Intro.pulse = s
     task.spawn(function()
@@ -7433,7 +7451,7 @@ end
 function Intro.endTour()
     if Intro.pulse then Intro.pulse:Destroy(); Intro.pulse = nil end
     if Intro.tourGui then Intro.tourGui:Destroy(); Intro.tourGui = nil end
-    if F.selectTab then F.selectTab("📋 BINDS") end
+    if F.selectTab then F.selectTab(nil) end
     Intro.markSeen()
 end
 
@@ -7887,8 +7905,10 @@ local function countParts(char)
 end
 
 -- A still copy of a character whose parts get placed by hand every frame.
-function Vid.stageClone(char)
-    if not char or not char.Parent or not Vid.stage.vp then return nil end
+Vid.partCount = countParts
+function Vid.stageClone(char, parent)
+    parent = parent or Vid.stage.vp
+    if not char or not char.Parent or not parent then return nil end
     local was = char.Archivable
     char.Archivable = true
     local ok, clone = pcall(function() return char:Clone() end)
@@ -7930,7 +7950,7 @@ function Vid.stageClone(char)
     end
 
     clone.Name = "StageCopy"
-    clone.Parent = Vid.stage.vp
+    clone.Parent = parent
     return { char = char, clone = clone, map = map, count = countParts(char) }
 end
 
@@ -8298,6 +8318,7 @@ function F.notePress(row, copied)
         Ghost.tryPerfect(row.dir)
     end
     F.swapFace(row.dir)
+    if spacing then spacing:Hit(character) end
     if Fly.enabled then
         if not Air.on then
             Fly.onPose(row.dir)            -- copied too: you fly that way like them
@@ -8605,7 +8626,7 @@ end
 
 -- ============================================================
 --  MENU SIZE
---  The panel is laid out at 440 x 620. On a phone that's taller
+--  The panel is laid out at 930 x 580. On a phone that's bigger
 --  than the screen, so it's scaled as a whole (everything inside
 --  keeps its layout) to fit, and kept on-screen when dragged.
 -- ============================================================
@@ -10561,7 +10582,12 @@ function F.startWatchingTargetAnims()
             FNFCamera:RegisterHit("OPPONENT")
             F.fightOpponentHit()
             -- only their poses push you, not their emotes or this script's hit animations
-            if rpModeEnabled and Copy.isPose(currentTarget, track, Copy.idOf(track) or "") then F.triggerRetreat() end
+            if not Copy.isPose(currentTarget, track, Copy.idOf(track) or "") then return end
+            if rpModeEnabled then F.triggerRetreat() end
+            if spacing then
+                spacing:OnSingStart(targetChar)
+                spacing:Hit(targetChar)
+            end
         end))
     end
 
@@ -13559,132 +13585,143 @@ function Funk.halftone(parent, anchor, origin, cols, rows, col, tr)
     return holder
 end
 
--- The window itself: a rim in every colour that slowly turns, indigo lit
--- purple from the top left, halftone dots, speed stripes, a graffiti tag
--- and arrow stickers, all faint enough to read over.
+-- The window: cream paper with big faint letters, a black strip across the
+-- top that swells into a corner with the microphone in it, the retro tabs
+-- down the left and your character on the right. Opening a tab slides its
+-- page in over the character. All drawn from frames; no images.
+Funk.W, Funk.H, Funk.BAR, Funk.LIST_W = 930, 580, 30, 446
+Funk.PAGE_W = 466
+Funk.PIXEL = Font.new("rbxasset://fonts/families/PressStart2P.json")     -- the tabs' lettering
+Funk.BLOCK = Font.new("rbxasset://fonts/families/LuckiestGuy.json")      -- the faint letters behind
+Funk.CAPS = {                                  -- the tabs' colours: resting, open
+    STEEL = Color3.fromRGB(54, 96, 148), STEEL_LO = Color3.fromRGB(30, 58, 98),
+    SIDE  = Color3.fromRGB(116, 150, 172), SIDE_ON = Color3.fromRGB(164, 212, 232),
+    BODY  = Color3.fromRGB(199, 194, 146), BODY_ON = Color3.fromRGB(252, 244, 178),
+    LED   = Color3.fromRGB(8, 8, 32),      LED_TXT = Color3.fromRGB(150, 186, 250),
+    OUT   = Color3.fromRGB(66, 120, 196),
+    LIGHT = Color3.fromRGB(42, 42, 44),    LIGHT_ON = Color3.fromRGB(176, 240, 30),
+    STAR  = Color3.fromRGB(196, 62, 110),  STAR_ON = Color3.fromRGB(255, 190, 40),
+}
+-- each tab: the words on its little screen, and what its light shows
+Funk.INFO = {
+    BINDS    = { "keys and poses" },
+    COPY     = { "copy a player",    function() return Copy.on end },
+    ARMS     = { "mix animations",   function() return Arms.mixOn end },
+    CUTTER   = { "cut an emote",     function() return cutterEnabled end },
+    CAM      = { "stage camera",     function() return FNFCamera.enabled end },
+    FLY      = { "sing in the air",  function() return Fly.enabled end },
+    FALL     = { "drop from the sky", function() return Fall.on end },
+    FX       = { "music and effects", function() return StatusState.playing or crtEnabled end },
+    RESULT   = { "win or lose" },
+    SHOW     = { "video and stage",  function() return Boss.active or silhouetteActive or Vid.current ~= nil end },
+    SETTINGS = { "step, tug and save", function() return rpModeEnabled or SPACING.enabled end },
+}
+
+-- A bar leaning like the tabs' picture edges, inside something that clips.
+function Funk.slash(parent, x, w, col, z)
+    return Funk.make("Frame", parent, {
+        Name = "Slash", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, x, 0.5, 0),
+        Size = UDim2.new(0, w, 0, 150), Rotation = -18, BackgroundColor3 = col, BorderSizePixel = 0, ZIndex = z or 1,
+    })
+end
+
 function Funk.dressMain(main)
     Funk.main = main
-    main.BackgroundColor3 = Color3.new(1, 1, 1)   -- the gradient below carries the colour
-    local rim = Funk.make("UIStroke", main, { Name = "FunkRim", Thickness = 2.5, Color = Color3.new(1, 1, 1),
-        Transparency = 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
-    Funk.rim = rim
-    Funk.rimGrad = Funk.make("UIGradient", rim, { Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0,    Funk.CYAN),
-        ColorSequenceKeypoint.new(0.25, Funk.PURPLE),
-        ColorSequenceKeypoint.new(0.5,  Funk.PINK),
-        ColorSequenceKeypoint.new(0.75, Funk.YELLOW),
-        ColorSequenceKeypoint.new(1,    Funk.CYAN),
-    }) })
-    Funk.bodyGrad = Funk.make("UIGradient", main, { Name = "FunkBody", Rotation = 115, Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0,    Color3.fromRGB(58, 24, 128)),
-        ColorSequenceKeypoint.new(0.45, Color3.fromRGB(24, 14, 70)),
-        ColorSequenceKeypoint.new(1,    Color3.fromRGB(10, 6, 34)),
+    main.BackgroundColor3 = Color3.new(1, 1, 1)
+    Funk.rim = Funk.make("UIStroke", main, { Name = "FunkRim", Thickness = 3, Color = Color3.new(0, 0, 0),
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+    Funk.bodyGrad = Funk.make("UIGradient", main, { Name = "FunkBody", Rotation = 35, Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0,    Color3.fromRGB(255, 255, 255)),
+        ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 252, 238)),
+        ColorSequenceKeypoint.new(0.75, Color3.fromRGB(255, 240, 226)),
+        ColorSequenceKeypoint.new(1,    Color3.fromRGB(255, 249, 214)),
     }) })
 
-    local pat = Funk.make("Frame", main, { Name = "FunkPattern", Size = UDim2.new(1, 0, 1, 0),
-        BackgroundTransparency = 1, ZIndex = 0 })
+    local pat = Funk.make("Frame", main, { Name = "FunkPattern", Size = UDim2.new(1, 0, 1, -Funk.BAR),
+        Position = UDim2.new(0, 0, 0, Funk.BAR), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 0 })
     Funk.pattern = pat
-    Funk.halftone(pat, Vector2.new(1, 1), Vector2.new(13, 12), 14, 13, Funk.CYAN, 0.8)     -- bottom right
-    Funk.halftone(pat, Vector2.new(0, 0.42), Vector2.new(0, 6), 12, 13, Funk.PINK, 0.84)   -- left side
-    for i = 1, 5 do
-        Funk.make("Frame", pat, {
-            AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0, 900, 0, 10 + i * 5),
-            Position = UDim2.new(0.5, 0, 0, 250 + i * 50), Rotation = -24,
-            BackgroundColor3 = (i % 2 == 0) and Funk.PURPLE or Funk.CYAN,
-            BackgroundTransparency = 0.95, BorderSizePixel = 0, ZIndex = 0,
+    Funk.words = {}
+    for i = 0, 2 do
+        local l = Funk.make("TextLabel", pat, {
+            Name = "Word", BackgroundTransparency = 1, Position = UDim2.new(0, -40, 0, -6 + i * 184),
+            Size = UDim2.new(0, 1500, 0, 190), Text = "", FontFace = Funk.BLOCK, TextSize = 190,
+            TextColor3 = (i % 2 == 0) and Color3.fromRGB(255, 238, 176) or Color3.fromRGB(255, 226, 214),
+            TextTransparency = 0.55, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 0,
         })
+        Funk.words[i + 1] = l
     end
-    Funk.make("TextLabel", pat, {
-        Name = "Tag", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1),
-        Size = UDim2.new(0, 320, 0, 96), Position = UDim2.new(0, -4, 1, 4), Rotation = -8,
-        Text = "FUNKIN'", FontFace = Funk.TAG, TextSize = 76,
-        TextColor3 = Funk.PINK, TextTransparency = 0.86, ZIndex = 0,
-    })
-    for _, s in ipairs({
-        { "◄", Funk.PINK,  0.86, 0.30, 62, -12 },
-        { "▼", Funk.CYAN,  0.10, 0.66, 48,   8 },
-        { "▲", Funk.GREEN, 0.90, 0.62, 52,  14 },
-        { "►", Funk.RED,   0.58, 0.95, 42,  -6 },
-        { "♪", Funk.YELLOW, 0.38, 0.45, 44, -10 },
-    }) do
-        Funk.make("TextLabel", pat, {
-            BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
-            Size = UDim2.new(0, 80, 0, 80), Position = UDim2.new(s[3], 0, s[4], 0), Rotation = s[6],
-            Text = s[1], FontFace = Funk.FONT, TextSize = s[5],
-            TextColor3 = s[2], TextTransparency = 0.86, ZIndex = 0,
-        })
-    end
+    Funk.setWords("FUNKIN")
+    Funk.halftone(pat, Vector2.new(1, 0.5), Vector2.new(13, 7), 14, 14, Color3.new(1, 1, 1), 0.15)
     return pat
 end
 
--- The title bar: the menu's yellow with diagonal stripes, a shine that
--- sweeps across now and then, an ink edge, the four note colours as a
--- logo, the title (it bumps to the beat) and a version sticker.
-function Funk.dressTitle(bar)
-    Funk.titleBar = bar
-    bar.BackgroundColor3 = Funk.MENU
-    bar.BackgroundTransparency = 0
-    Funk.done[bar] = true
-    Funk.make("UICorner", bar, { CornerRadius = UDim.new(0, 6) })
-    local clip = Funk.make("Frame", bar, { Name = "Stripes", Size = UDim2.new(1, 0, 1, 0),
-        BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 0 })
-    Funk.stripes = clip
-    for i = 0, 15 do
-        Funk.make("Frame", clip, {
-            AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0, 12, 0, 90),
-            Position = UDim2.new(0, i * 34, 0.5, 0), Rotation = 30,
-            BackgroundColor3 = Color3.fromRGB(255, 186, 40), BackgroundTransparency = 0.55,
-            BorderSizePixel = 0, ZIndex = 0,
-        })
-    end
-    local sheen = Funk.make("Frame", clip, {
-        Name = "Sheen", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0, 46, 0, 90),
-        Position = UDim2.new(0, -80, 0.5, 0), Rotation = 30, Visible = false,
-        BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.35, BorderSizePixel = 0, ZIndex = 0,
-    })
-    Funk.make("UIGradient", sheen, { Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.2), NumberSequenceKeypoint.new(1, 1),
-    }) })
-    Funk.sheen = sheen
-    Funk.make("Frame", bar, { Name = "Ink", Size = UDim2.new(1, 0, 0, 3), Position = UDim2.new(0, 0, 1, -3),
-        BackgroundColor3 = Funk.INK, BorderSizePixel = 0 })
-
-    local logo = Funk.make("Frame", bar, { Name = "Logo", Size = UDim2.new(0, 13, 0, 13),
-        Position = UDim2.new(0, 12, 0.5, -8), BackgroundTransparency = 1 })
-    for i, col in ipairs({ Funk.PINK, Funk.CYAN, Funk.GREEN, Funk.RED }) do
-        local q = Funk.make("Frame", logo, { Size = UDim2.new(0, 6, 0, 6),
-            Position = UDim2.new(0, ((i - 1) % 2) * 7, 0, math.floor((i - 1) / 2) * 7),
-            BackgroundColor3 = col, BorderSizePixel = 0 })
-        Funk.make("UIStroke", q, { Color = Funk.INK, Thickness = 1, Transparency = 0.2 })
-    end
-
-    local title = Funk.make("TextLabel", bar, {
-        Name = "Title", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 32, 0.5, -1),
-        Size = UDim2.new(0, 176, 0, 26), BackgroundTransparency = 1, RichText = true,
-        Text = '<font color="#7a2cf0">FNF</font> ANIM INJECTOR', TextColor3 = Funk.INK,
-        FontFace = Funk.FONT, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left,
-    })
-    Funk.titleText = title
-    Funk.titleScale = Funk.make("UIScale", title, {})
-    local ver = Funk.make("TextLabel", bar, {
-        Name = "Version", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 214, 0.5, -1),
-        Size = UDim2.new(0, 48, 0, 18), Rotation = -6, BackgroundColor3 = Funk.INK,
-        Text = "v" .. INJECTOR_VERSION, TextColor3 = Funk.CYAN, FontFace = Funk.FONT, TextSize = 12,
-    })
-    Funk.make("UICorner", ver, { CornerRadius = UDim.new(0, 2) })
-    return title
+-- the faint letters behind everything: the open tab's name, over and over
+function Funk.setWords(word)
+    for _, l in ipairs(Funk.words or {}) do l.Text = word .. "  " .. word .. "  " .. word end
 end
 
--- A thin line in every colour, across the window at y.
-function Funk.rule(main, y)
-    local l = Funk.make("Frame", main, { Name = "FunkRule", Size = UDim2.new(1, 0, 0, 2),
-        Position = UDim2.new(0, 0, 0, y), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 3 })
-    Funk.make("UIGradient", l, { Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0,   Funk.CYAN),
-        ColorSequenceKeypoint.new(0.5, Funk.PURPLE),
-        ColorSequenceKeypoint.new(1,   Funk.PINK),
-    }) })
-    return l
+-- The microphone: a plain white silhouette, drawn upright and then tipped.
+function Funk.mic(parent)
+    local h = Funk.make("Frame", parent, { Name = "Mic", AnchorPoint = Vector2.new(0.5, 0.5),
+        Size = UDim2.new(0, 60, 0, 100), BackgroundTransparency = 1, Rotation = 28 })
+    local W = Color3.new(1, 1, 1)
+    local function piece(y, w, hh, r)
+        local f = Funk.make("Frame", h, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, y),
+            Size = UDim2.new(0, w, 0, hh), BackgroundColor3 = W, BorderSizePixel = 0 })
+        if r then Funk.make("UICorner", f, { CornerRadius = r }) end
+    end
+    piece(0, 38, 36, UDim.new(0.5, 0))          -- the ball
+    piece(38, 34, 7, UDim.new(0, 3))            -- its collar
+    piece(47, 26, 6, UDim.new(0, 2))
+    for i = 0, 9 do piece(53 + i * 4, 23 - i, 5) end      -- the handle, narrowing
+    piece(90, 12, 8, UDim.new(0, 4))            -- its end
+    return h
+end
+
+-- The black strip and the corner it runs into.
+function Funk.dressTitle(bar, main)
+    local K = Color3.new(0, 0, 0)
+    Funk.titleBar = bar
+    bar.BackgroundColor3 = K
+    bar.BackgroundTransparency = 0
+    Funk.done[bar] = true
+    Funk.titleText = Funk.make("TextLabel", bar, {
+        Name = "Title", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0),
+        Size = UDim2.new(0, 150, 0, 20), BackgroundTransparency = 1, Text = "FNF INJECTOR",
+        TextColor3 = Color3.new(1, 1, 1), FontFace = Funk.PIXEL, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+    })
+    Funk.make("TextLabel", bar, {
+        Name = "Version", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 168, 0.5, 0),
+        Size = UDim2.new(0, 60, 0, 20), BackgroundTransparency = 1, Text = "v" .. INJECTOR_VERSION,
+        TextColor3 = Funk.CAPS.LIGHT_ON, FontFace = Funk.PIXEL, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Left,
+    })
+
+    -- the corner: most of it hangs off the window, so only its rounded
+    -- bottom left shows. It shrinks out of the way of an open page.
+    local corner = Funk.make("TextButton", main, {
+        Name = "Corner", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(1, -152, 0, 138),
+        Size = UDim2.new(0, 260, 0, 260), BackgroundColor3 = K, BorderSizePixel = 0, AutoButtonColor = false,
+        Text = "", ZIndex = 8,
+    })
+    Funk.make("UICorner", corner, { CornerRadius = UDim.new(0, 70) })
+    Funk.corner = corner
+    local holder = Funk.make("Frame", corner, { Name = "MicSpot", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0, 84, 1, -66), Size = UDim2.new(0, 10, 0, 10), BackgroundTransparency = 1 })
+    Funk.micSpot = holder
+    local mic = Funk.mic(holder)
+    mic.Position = UDim2.new(0.5, 0, 0.5, 0)
+    Funk.titleScale = Funk.make("UIScale", mic, {})
+    -- the two inside curves where the paper meets the black
+    for i, at in ipairs({ UDim2.new(0, -15, 1, -108), UDim2.new(0, 137, 1, 0) }) do
+        local sq = Funk.make("Frame", corner, { Name = "Curve" .. i, Position = at, Size = UDim2.new(0, 16, 0, 16),
+            BackgroundColor3 = K, BorderSizePixel = 0, ClipsDescendants = true })
+        local paper = Funk.make("Frame", sq, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 0, 1, 0),
+            Size = UDim2.new(0, 32, 0, 32), BackgroundColor3 = Color3.fromRGB(255, 248, 236), BorderSizePixel = 0 })
+        Funk.make("UICorner", paper, { CornerRadius = UDim.new(0.5, 0) })
+        Funk.curves = Funk.curves or {}
+        Funk.curves[i] = { sq = sq, paper = paper }
+    end
+    return corner
 end
 
 -- ---------- tabs ----------
@@ -13692,61 +13729,282 @@ function Funk.tabLabel(name)
     return (string.gsub(name, "^[^%w]+", ""))   -- "💨 FALL" -> "FALL"
 end
 
-function Funk.dressTab(tb, i)
+-- One retro tab: a long capsule coming in from the left edge, with a little
+-- screen, its name, a leaning picture, a light and a star.
+function Funk.dressTab(tb, i, name)
+    local P = Funk.CAPS
+    local label = Funk.tabLabel(name)
+    local info = Funk.INFO[label] or { "" }
     local col = Funk.TAB_COLORS[(i - 1) % #Funk.TAB_COLORS + 1]
     Funk.done[tb] = true
-    tb.FontFace = Funk.FONT
-    tb.TextSize = 13
-    tb.TextStrokeColor3 = Funk.INK
-    Funk.make("UICorner", tb, { CornerRadius = UDim.new(0, 3) })
-    Funk.make("UIGradient", tb, { Rotation = 90,
-        Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(205, 200, 230)) })
-    -- the rim sits on a child, so the tour's pulse ring can still go on the tab
-    local holder = Funk.make("Frame", tb, { Name = "Edge", Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1 })
-    Funk.make("UICorner", holder, { CornerRadius = UDim.new(0, 3) })
-    local edge = Funk.make("UIStroke", holder, { ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-        Color = col, Thickness = 1.2, Transparency = 0.55 })
-    local st = { col = col, edge = edge, scale = Funk.make("UIScale", tb, {}), active = false, hover = false }
+    tb.BackgroundTransparency = 1
+    tb.Text = ""
+    Funk.make("UICorner", tb, { CornerRadius = UDim.new(0.5, 0) })
+    local st = { i = i, col = col, label = label, isOn = info[2], active = false, hover = false, dx = -60 }
+
+    local shadow = Funk.make("Frame", tb, { Name = "Under", Size = UDim2.new(1, 0, 1, 0), Position = UDim2.new(0, 0, 0, 5),
+        BackgroundColor3 = P.STEEL_LO, BorderSizePixel = 0 })
+    Funk.make("UICorner", shadow, { CornerRadius = UDim.new(0.5, 0) })
+    st.body = Funk.make("Frame", tb, { Name = "Body", Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = P.BODY, BorderSizePixel = 0 })
+    Funk.make("UICorner", st.body, { CornerRadius = UDim.new(0.5, 0) })
+    Funk.make("UIStroke", st.body, { Color = P.STEEL, Thickness = 3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+    Funk.make("UIGradient", st.body, { Rotation = 90, Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+        ColorSequenceKeypoint.new(0.55, Color3.new(1, 1, 1)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 226, 208)),
+    }) })
+
+    -- the top row: the steel end with its dashes, then the screen
+    local top = Funk.make("Frame", tb, { Name = "Top", Position = UDim2.new(0, 0, 0, 5), Size = UDim2.new(0, 372, 0, 30),
+        BackgroundColor3 = P.LED, BorderSizePixel = 0, ClipsDescendants = true })
+    Funk.make("UIGradient", top, { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(170, 170, 255)) })
+    Funk.slash(top, 125, 8, P.STEEL)
+    st.side = Funk.slash(top, 17, 200, P.SIDE)
+    for d = 0, 4 do
+        Funk.make("Frame", top, { Position = UDim2.new(0, 46 + d * 12, 0, 11), Size = UDim2.new(0, 9, 0, 9),
+            BackgroundColor3 = P.STEEL, BorderSizePixel = 0, ZIndex = 2 })
+    end
+    st.led = Funk.make("TextLabel", top, { Position = UDim2.new(0, 138, 0, 0), Size = UDim2.new(0, 186, 1, 0),
+        BackgroundTransparency = 1, Text = info[1], TextColor3 = P.LED_TXT, FontFace = Funk.PIXEL, TextSize = 9,
+        TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2 })
+    Funk.make("Frame", tb, { Position = UDim2.new(0, 0, 0, 35), Size = UDim2.new(0, 372, 0, 3),
+        BackgroundColor3 = P.STEEL, BorderSizePixel = 0 })
+
+    -- the bottom row: a pill, an arrow and the name
+    st.pill = Funk.make("Frame", tb, { Position = UDim2.new(0, -20, 0, 46), Size = UDim2.new(0, 124, 0, 20),
+        BackgroundColor3 = P.SIDE, BorderSizePixel = 0 })
+    Funk.make("UICorner", st.pill, { CornerRadius = UDim.new(0.5, 0) })
+    Funk.make("UIStroke", st.pill, { Color = P.STEEL, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+    st.arrow = Funk.make("TextLabel", tb, { Position = UDim2.new(0, 110, 0, 41), Size = UDim2.new(0, 24, 0, 30),
+        BackgroundTransparency = 1, Text = "►", TextColor3 = P.STEEL, FontFace = Funk.FONT, TextSize = 22 })
+    st.name = Funk.make("TextLabel", tb, { Position = UDim2.new(0, 138, 0, 41), Size = UDim2.new(0, 190, 0, 30),
+        BackgroundTransparency = 1, Text = label, TextColor3 = Color3.new(1, 1, 1), FontFace = Funk.PIXEL, TextSize = 19,
+        TextXAlignment = Enum.TextXAlignment.Left })
+    Funk.make("UIStroke", st.name, { Color = P.OUT, Thickness = 2.5 })
+
+    -- the leaning picture
+    local clip = Funk.make("Frame", tb, { Name = "Pic", Position = UDim2.new(0, 300, 0, 2), Size = UDim2.new(0, 130, 1, -4),
+        BackgroundTransparency = 1, ClipsDescendants = true })
+    Funk.slash(clip, 66, 84, P.STEEL)
+    st.pic = Funk.slash(clip, 66, 76, col)
+    Funk.make("UIGradient", st.pic, { Rotation = 90, Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(150, 140, 200)) })
+    local icon = Funk.make("TextLabel", clip, { Name = "Icon", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 66, 0.5, 0),
+        Size = UDim2.new(0, 60, 0, 60), BackgroundTransparency = 1, Text = string.match(name, "^[^%w%s]+") or "♪",
+        TextColor3 = Color3.new(1, 1, 1), FontFace = Funk.FONT, TextSize = 38, ZIndex = 3 })
+    Funk.make("UIStroke", icon, { Color = Funk.INK, Thickness = 2 })
+    st.scale = Funk.make("UIScale", icon, {})
+
+    -- the light and the star
+    st.light = Funk.make("Frame", tb, { Name = "Light", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 436, 0, 25),
+        Size = UDim2.new(0, 22, 0, 22), BackgroundColor3 = P.LIGHT, BorderSizePixel = 0 })
+    Funk.make("UICorner", st.light, { CornerRadius = UDim.new(0.5, 0) })
+    st.ring = Funk.make("UIStroke", st.light, { Color = Color3.fromRGB(96, 96, 80), Thickness = 2.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+    st.star = Funk.make("TextLabel", tb, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 440, 0, 54),
+        Size = UDim2.new(0, 26, 0, 26), BackgroundTransparency = 1, Text = "★", TextColor3 = P.STAR, FontFace = Funk.FONT, TextSize = 20 })
+
     Funk.tabs[tb] = st
     tb.MouseEnter:Connect(function() st.hover = true; Funk.paintTab(tb, st.active) end)
     tb.MouseLeave:Connect(function() st.hover = false; Funk.paintTab(tb, st.active) end)
-    tb.MouseButton1Down:Connect(function() Funk.ripple(tb) end)
+    return st
 end
 
--- The tab you're on lights up in its colour with ink letters and bumps
--- to the beat; the rest sit dark with their colour on the rim.
+-- The open tab is bright and its picture bumps to the beat; the rest are
+-- dull until you point at them.
 function Funk.paintTab(tb, active, instant)
     local st = Funk.tabs[tb]
     if not st then return end
+    local P = Funk.CAPS
     st.active = active
-    local bg, bgT, txt, txtS, edgeC, edgeT, edgeW
     if active then
-        bg, bgT, txt, txtS = st.col, 0, Funk.INK, 1
-        edgeC, edgeT, edgeW = Color3.new(1, 1, 1), 0, 2
         Funk.activeScale = st.scale
     else
         if Funk.activeScale == st.scale then Funk.activeScale = nil end
         st.scale.Scale = 1
-        if st.hover then
-            bg, bgT, txt, txtS = Funk.NAVY_HI, 0.05, Color3.new(1, 1, 1), 0.6
-            edgeC, edgeT, edgeW = st.col, 0, 1.5
-        else
-            bg, bgT, txt, txtS = Funk.NAVY_LO:Lerp(Funk.NAVY_HI, 0.35), 0.15, Color3.fromRGB(190, 184, 240), 1
-            edgeC, edgeT, edgeW = st.col, 0.55, 1.2
-        end
     end
-    tb.TextStrokeTransparency = txtS
-    if instant then
-        tb.BackgroundColor3, tb.BackgroundTransparency, tb.TextColor3 = bg, bgT, txt
-        st.edge.Color, st.edge.Transparency, st.edge.Thickness = edgeC, edgeT, edgeW
-    else
-        local ti = TweenInfo.new(0.18, Enum.EasingStyle.Quad)
-        TweenService:Create(tb, ti, { BackgroundColor3 = bg, BackgroundTransparency = bgT, TextColor3 = txt }):Play()
-        TweenService:Create(st.edge, ti, { Color = edgeC, Transparency = edgeT, Thickness = edgeW }):Play()
+    local k = active and 1 or (st.hover and 0.5 or 0)
+    local body, side = P.BODY:Lerp(P.BODY_ON, k), P.SIDE:Lerp(P.SIDE_ON, k)
+    if Funk.mono then
+        body = Color3.fromRGB(120, 120, 120):Lerp(Color3.fromRGB(235, 235, 235), k)
+        side = Color3.fromRGB(80, 80, 80):Lerp(Color3.fromRGB(200, 200, 200), k)
+    end
+    local ti = TweenInfo.new(instant and 0 or 0.18, Enum.EasingStyle.Quad)
+    TweenService:Create(st.body, ti, { BackgroundColor3 = body }):Play()
+    TweenService:Create(st.side, ti, { BackgroundColor3 = side }):Play()
+    TweenService:Create(st.pill, ti, { BackgroundColor3 = side }):Play()
+    st.led.TextColor3 = active and Color3.new(1, 1, 1) or P.LED_TXT
+    st.star.TextColor3 = active and P.STAR_ON or P.STAR
+    Funk.lightTab(st)
+end
+
+-- The light: on while something in that tab is running (or it's open).
+function Funk.lightTab(st)
+    local P = Funk.CAPS
+    local ok, on = pcall(st.isOn or function() return false end)
+    on = (ok and on) and true or false
+    local lit = on or st.active
+    if st.lit == lit then return end
+    st.lit = lit
+    st.light.BackgroundColor3 = lit and P.LIGHT_ON or P.LIGHT
+    st.ring.Color = lit and Color3.fromRGB(252, 255, 150) or Color3.fromRGB(96, 96, 80)
+end
+
+-- The tabs sit on a curve: the one in the middle comes furthest out, and
+-- the open one a bit further still.
+function Funk.curveTabs(dt)
+    local list = Funk.list
+    if not list or not list.Parent then return end
+    local h = list.AbsoluteSize.Y
+    if h < 2 then return end
+    local mid = list.AbsolutePosition.Y + h / 2
+    local k = 1 - math.exp(-dt * 14)
+    for tb, st in pairs(Funk.tabs) do
+        if tb.Parent == list then
+            local n = math.clamp((tb.AbsolutePosition.Y + tb.AbsoluteSize.Y / 2 - mid) / (h / 2), -1.4, 1.4)
+            local want = -6 - 46 * n * n + (st.active and 18 or (st.hover and 8 or 0))
+            local dx = st.dx + (want - st.dx) * k
+            if math.abs(dx - st.dx) > 0.05 then
+                st.dx = dx
+                tb.Position = UDim2.new(0, dx - 48, 0, st.y)
+            end
+        end
     end
 end
 
+-- bring a tab to the middle of the list
+function Funk.centerTab(tb)
+    local list = Funk.list
+    if not list or not tb then return end
+    local off = (tb.AbsolutePosition.Y + tb.AbsoluteSize.Y / 2) - (list.AbsolutePosition.Y + list.AbsoluteSize.Y / 2)
+    local y = math.clamp(list.CanvasPosition.Y + off, 0, math.max(list.AbsoluteCanvasSize.Y - list.AbsoluteSize.Y, 0))
+    TweenService:Create(list, TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+        { CanvasPosition = Vector2.new(0, y) }):Play()
+end
+
+-- ---------- your character ----------
+-- A copy of you on the right. Every part sits where your real one sits, so
+-- it stands, poses and shakes exactly like you. Only drawn while it shows.
+function Funk.makeHero(main)
+    local vp = Funk.make("ViewportFrame", main, {
+        Name = "Hero", Position = UDim2.new(0, Funk.LIST_W, 0, Funk.BAR), Size = UDim2.new(1, -Funk.LIST_W, 1, -Funk.BAR),
+        BackgroundTransparency = 1, Ambient = Color3.fromRGB(178, 172, 190), LightColor = Color3.fromRGB(255, 248, 235),
+        LightDirection = Vector3.new(-0.6, -0.8, 1), ZIndex = 2,
+    })
+    local cam = Instance.new("Camera")
+    cam.FieldOfView = 30
+    cam.Parent = vp
+    vp.CurrentCamera = cam
+    Funk.hero = { vp = vp, cam = cam, turn = 0, checkT = -10 }
+    table.insert(Funk.noSkin, vp)
+end
+
+function Funk.stepHero(dt, beat)
+    local h = Funk.hero
+    if not h or not h.vp.Parent or not h.vp.Visible then return end
+    local now = os.clock()
+    if now - h.checkT > 0.5 then
+        h.checkT = now
+        local e = h.copy
+        if e and (e.char ~= character or not e.char.Parent or Vid.partCount(e.char) ~= e.count or #e.map == 0) then
+            Vid.stageDrop(e)
+            h.copy = nil
+        end
+        if not h.copy and character and character.Parent then
+            h.copy = Vid.stageClone(character, h.vp)
+            local head = character:FindFirstChild("Head")
+            local root = character:FindFirstChild("HumanoidRootPart")
+            h.head = (head and root) and math.clamp(root.CFrame:PointToObjectSpace(head.Position).Y, 0.8, 5) or 1.5
+        end
+        if h.copy then
+            for _, pair in ipairs(h.copy.map) do
+                if pair[1].Parent then pair[2].Transparency = pair[1].Transparency end
+            end
+        end
+    end
+    local e = h.copy
+    local root = e and e.char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local inv = root.CFrame:Inverse()
+    for _, pair in ipairs(e.map) do
+        if pair[1].Parent then pair[2].CFrame = inv * pair[1].CFrame end
+    end
+    -- from a little to the side, turned toward the tabs, nodding to the beat
+    local s = h.head / 1.5
+    local focus = Vector3.new(0, (0.62 + 0.04 * beat) * s, 0)
+    local a = math.rad(-18 + 4 * math.sin(now * 0.7))
+    local dist = (8.6 - 0.12 * beat) * s
+    h.cam.CFrame = CFrame.lookAt(focus + Vector3.new(math.sin(a) * dist, 0.5 * s, -math.cos(a) * dist), focus)
+end
+
 -- ---------- pages ----------
+-- The frame every page sits in: a dark screen in a steel rim, with a bar
+-- on top that takes you back.
+function Funk.makeSheet(main)
+    local P = Funk.CAPS
+    local sheet = Funk.make("Frame", main, {
+        Name = "Sheet", Position = UDim2.new(0, Funk.W + 20, 0, Funk.BAR + 6), Size = UDim2.new(0, Funk.PAGE_W, 1, -Funk.BAR - 14),
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 4, Visible = false, Active = true,
+    })
+    Funk.make("UICorner", sheet, { CornerRadius = UDim.new(0, 12) })
+    Funk.make("UIStroke", sheet, { Color = P.STEEL, Thickness = 3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+    Funk.sheetGrad = Funk.make("UIGradient", sheet, { Rotation = 115, Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0,    Color3.fromRGB(44, 34, 110)),
+        ColorSequenceKeypoint.new(0.45, Color3.fromRGB(20, 16, 64)),
+        ColorSequenceKeypoint.new(1,    Color3.fromRGB(8, 8, 32)),
+    }) })
+    local back = Funk.make("TextButton", sheet, { Name = "Back", Position = UDim2.new(0, 8, 0, 7), Size = UDim2.new(0, 86, 0, 28),
+        BackgroundColor3 = P.SIDE_ON, BorderSizePixel = 0, AutoButtonColor = true, Text = "◄ BACK", TextColor3 = P.STEEL_LO,
+        FontFace = Funk.PIXEL, TextSize = 9 })
+    Funk.make("UICorner", back, { CornerRadius = UDim.new(0.5, 0) })
+    Funk.make("UIStroke", back, { Color = P.STEEL, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+    Funk.sheetName = Funk.make("TextLabel", sheet, { Name = "Name", Position = UDim2.new(0, 108, 0, 7), Size = UDim2.new(0, 220, 0, 28),
+        BackgroundTransparency = 1, Text = "", TextColor3 = Color3.new(1, 1, 1), FontFace = Funk.PIXEL, TextSize = 18,
+        TextXAlignment = Enum.TextXAlignment.Left })
+    Funk.make("UIStroke", Funk.sheetName, { Color = P.OUT, Thickness = 2.5 })
+    Funk.make("Frame", sheet, { Position = UDim2.new(0, 0, 0, 41), Size = UDim2.new(1, 0, 0, 3), BackgroundColor3 = P.STEEL, BorderSizePixel = 0 })
+    Funk.sheet = sheet
+    local area = Instance.new("Frame")
+    area.Name = "Pages"
+    area.Position = UDim2.new(0, 12, 0, 46)
+    area.Size = UDim2.new(1, -24, 1, -54)
+    area.BackgroundTransparency = 1
+    area.ZIndex = 2
+    area.ClipsDescendants = true          -- a page sliding in stays inside
+    area.Parent = sheet
+    return area, back
+end
+
+-- slide the page in over the character, or away again
+function Funk.openSheet(open, name)
+    local sheet, hero = Funk.sheet, Funk.hero
+    if not sheet then return end
+    if open then Funk.sheetName.Text = name end
+    Funk.setWords(open and name or "FUNKIN")
+    if Funk.sheetOpen == open then return end
+    Funk.sheetOpen = open
+    local ti = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    if open then sheet.Visible = true end
+    if not open and hero then hero.vp.Visible = true; hero.checkT = -10 end
+    TweenService:Create(sheet, ti, { Position = UDim2.new(0, open and (Funk.W - Funk.PAGE_W - 8) or (Funk.W + 20), 0, Funk.BAR + 6) }):Play()
+    if hero then
+        TweenService:Create(hero.vp, ti, { Position = UDim2.new(0, Funk.LIST_W + (open and 260 or 0), 0, Funk.BAR) }):Play()
+    end
+    if Funk.corner then
+        -- out of the page's way: just a small mic on the page's own bar
+        TweenService:Create(Funk.corner, ti, { Position = UDim2.new(1, open and -84 or -152, 0, open and 76 or 138) }):Play()
+        TweenService:Create(Funk.micSpot, ti, { Position = open and UDim2.new(0, 46, 1, -34) or UDim2.new(0, 84, 1, -66) }):Play()
+        Funk.micSize = open and 0.5 or 1
+        for _, c in ipairs(Funk.curves or {}) do c.sq.Visible = not open end
+    end
+    task.delay(0.34, function()
+        if Funk.sheetOpen ~= open or not sheet.Parent then return end
+        if open then
+            if hero then hero.vp.Visible = false end
+        else
+            sheet.Visible = false
+        end
+    end)
+end
+
 -- A page slides in from the right while a light sweeps across.
 function Funk.enterPage(page)
     local ti = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
@@ -13882,11 +14140,11 @@ function Funk.panel(holder, y, h, col, n)
 end
 
 -- ---------- motion ----------
--- One loop: the rim turns, the title and the tab you're on bump to the
--- idle BPM, the title's shine sweeps by, and texts get fitted.
+-- One loop: the microphone and the open tab's picture bump to the idle
+-- BPM, the tabs ride their curve, your character moves, texts get fitted.
 function Funk.startLoop()
     if Funk.loop then Funk.loop:Disconnect(); Funk.loop = nil end
-    local lastUnpark = 0
+    local lastUnpark, lastLight = 0, 0
     Funk.loop = F.own(RunService.Heartbeat:Connect(function(dt)
         local main = Funk.main
         if not main or not main.Parent then return end
@@ -13895,40 +14153,47 @@ function Funk.startLoop()
         local t = Funk.t + dt
         Funk.t = t
         if t - lastUnpark > 0.5 then lastUnpark = t; Funk.unpark() end
-        if Funk.rimGrad and not Funk.mono then Funk.rimGrad.Rotation = (t * 30) % 360 end
+        if not guiVisible then return end
         local bpm = math.clamp(tonumber(idleBPM) or 100, 40, 260)
         local k = (1 - (os.clock() * bpm / 60) % 1) ^ 4
-        if Funk.titleScale then Funk.titleScale.Scale = 1 + 0.05 * k end
-        if Funk.activeScale then Funk.activeScale.Scale = 1 + 0.04 * k end
-        local sh = Funk.sheen
-        if sh and sh.Parent then
-            local p = (t % 4.5) / 1.1
-            if p <= 1 and not Funk.mono then
-                sh.Visible = true
-                sh.Position = UDim2.new(p, -80 + p * 160, 0.5, 0)
-            elseif sh.Visible then
-                sh.Visible = false
+        if Funk.titleScale then Funk.titleScale.Scale = (Funk.micSize or 1) * (1 + 0.07 * k) end
+        if Funk.activeScale then Funk.activeScale.Scale = 1 + 0.12 * k end
+        Funk.curveTabs(dt)
+        pcall(Funk.stepHero, dt, k)
+        if t - lastLight > 0.25 then
+            lastLight = t
+            for tb, st in pairs(Funk.tabs) do
+                if tb.Parent then Funk.lightTab(st) end
             end
+        end
+        -- the faint letters drift by
+        for i, l in ipairs(Funk.words or {}) do
+            local x = ((t * 12 + i * 90) % 240)
+            l.Position = UDim2.new(0, (i % 2 == 0) and (x - 280) or (-40 - x), 0, -6 + (i - 1) * 184)
         end
     end))
 end
 
--- Mono: hard black with white edges, no pattern. Every other theme keeps
--- the full look and only changes the accent.
+-- Mono: black paper and grey tabs. Every other theme keeps the full look
+-- and only changes the accent.
 function Funk.applyTheme(name)
     local mono = (name == "Mono")
     Funk.mono = mono
     local main = Funk.main
     if not main or not main.Parent then return end
-    main.BackgroundColor3 = mono and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
+    local K, W = Color3.new(0, 0, 0), Color3.new(1, 1, 1)
+    main.BackgroundColor3 = mono and Color3.fromRGB(20, 20, 20) or W
     if Funk.bodyGrad then Funk.bodyGrad.Enabled = not mono end
     if Funk.pattern then Funk.pattern.Visible = not mono end
-    if Funk.rimGrad then Funk.rimGrad.Enabled = not mono end
-    if Funk.rim then Funk.rim.Thickness = mono and 1.6 or 2.5 end
-    if Funk.titleBar and Funk.titleBar.Parent then
-        Funk.titleBar.BackgroundColor3 = mono and Color3.new(0, 0, 0) or Funk.MENU
-        if Funk.stripes then Funk.stripes.Visible = not mono end
-        if Funk.titleText then Funk.titleText.TextColor3 = mono and Color3.new(1, 1, 1) or Funk.INK end
+    if Funk.sheet and Funk.sheet.Parent then
+        Funk.sheet.BackgroundColor3 = mono and K or W
+        Funk.sheetGrad.Enabled = not mono
+    end
+    for _, c in ipairs(Funk.curves or {}) do
+        c.paper.BackgroundColor3 = mono and Color3.fromRGB(20, 20, 20) or Color3.fromRGB(255, 248, 236)
+    end
+    for tb, st in pairs(Funk.tabs) do
+        if tb.Parent then Funk.paintTab(tb, st.active, true) end
     end
     for page in pairs(Funk.backs) do
         Funk.sig[page] = nil
@@ -15030,14 +15295,17 @@ function F.startVisualizerLoops()
 end
 
 -- ============================================================
---  DYNAMIC SPACING SYSTEM v2.0
--- ============================================================
--- ============================================================
---  DYNAMIC SPACING SYSTEM v3
---  You step IN when you sing. If you both sing, you both step
---  in and close the gap further. Spamming notes holds you there
---  — the return timer resets on every note. Stop playing and
---  after the cooldown you ease back to exactly where you began.
+--  STAGE STEP (was DYNAMIC SPACING)
+--  Sing and you step up toward your opponent like stepping up on
+--  a stage: you stop a quarter of the way short of the middle, so
+--  with both of you up there's half the distance left between
+--  you. Go quiet and you step back to where you stood.
+--    * Your step really moves you (walking pace up to 40 studs a
+--      second, stops at walls, at ledges and at the minimum gap).
+--    * Their step, the little hop and the shake are only drawn on
+--      your screen: the body is offset on its root joint. Nothing
+--      of theirs is moved, anchored or owned.
+--  SHAKE: while both of you are hitting fast, both bodies shake.
 -- ============================================================
 local EASE = {
     Linear    = function(a) return a end,
@@ -15045,7 +15313,7 @@ local EASE = {
     SineInOut = function(a) return -(math.cos(math.pi * a) - 1) / 2 end,
     BackOut   = function(a)
         local c1, c3 = 1.70158, 2.70158
-        a -= 1
+        a = a - 1
         return 1 + c3 * a * a * a + c1 * a * a
     end,
     Snap      = function(a) return a < 0.5 and (a * 2) ^ 2 * 0.5 or 1 - ((1 - a) * 2) ^ 2 * 0.5 end,
@@ -15054,259 +15322,400 @@ local EASE_ORDER = { "SineOut", "SineInOut", "BackOut", "Snap", "Linear" }
 
 SPACING = {
     enabled     = false,
-    stepIn      = 2.2,    -- studs you close on your first note
-    bothBonus   = 1.3,    -- extra studs when you're both singing
-    stepTime    = 0.3,    -- how long the step in takes
-    returnDelay = 3,      -- seconds of silence before you head back
-    returnTime  = 0.9,    -- how long the walk back takes
+    quarter     = 0.25,   -- how far short of the middle you stop, as a share of the distance between you
+    hop         = 0.7,    -- studs the step lifts you, like stepping up
+    stepTime    = 0.35,   -- how long the step up takes
+    returnDelay = 3,      -- seconds of silence before you step back
+    returnTime  = 0.9,    -- how long stepping back takes
     minGap      = 3,      -- never get closer than this to each other
     stepEase    = "SineOut",
     returnEase  = "SineInOut",
+    showThem    = true,   -- draw their step on your screen
+    shake       = false,  -- both bodies shake while you're both hitting fast
+    shakeAt     = 4,      -- notes a second you both need
+    shakeAmt    = 0.15,   -- studs
 }
 
-local function flatDirection(fromPos, toPos)
-    local d = toPos - fromPos
-    d = Vector3.new(d.X, 0, d.Z)
-    if d.Magnitude < 1e-3 then return Vector3.new(0, 0, 1) end
-    return d.Unit
-end
+SpacingSystem = { SPEED = 40, TOO_FAR = 80 }
+SpacingSystem.__index = SpacingSystem
 
--- Per-character movement state. The root is anchored only while we own it,
--- so limb animation is never touched.
-local function makeSpacingRig(char)
-    local root = char:WaitForChild("HumanoidRootPart")
+function SpacingSystem.rig(char)
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
     return {
-        char = char, root = root,
-        anchored = false, singing = false,
-        home = root.Position,                  -- where they stood before any of this
-        rotationOnly = root.CFrame - root.CFrame.Position,
-        offset = 0,                            -- studs currently stepped in
-        moving = false, moveStart = 0, moveDur = 0,
-        moveEaseFn = EASE.SineOut,
-        startPos = root.Position, endPos = root.Position,
-        lastNote = 0, returning = false,
+        char = char, root = root, hits = {},
+        singing = false, lastNote = -math.huge, returning = false,
+        offset = 0,                    -- studs stepped up right now
+        axis = nil, home = nil,        -- the way there, and where they stood (while offset > 0)
+        from = 0, to = 0, t0 = 0, dur = 0, ease = EASE.SineOut, moving = false, hop = 0,
+        joint = nil, prop = nil, base = nil, jointT = -10,
     }
 end
 
-SpacingSystem = {}
-SpacingSystem.__index = SpacingSystem
-
 function SpacingSystem.new(myCharacter)
-    local self = setmetatable({}, SpacingSystem)
-    self.A = makeSpacingRig(myCharacter)
-    self.B = nil
-    self._heartbeatConn = F.own(RunService.Heartbeat:Connect(function(dt) self:_update(dt) end))
+    local self = setmetatable({ amp = 0, errT = -10 }, SpacingSystem)
+    self.A = SpacingSystem.rig(myCharacter) or { char = myCharacter, hits = {}, offset = 0, lastNote = -math.huge }
+    self.A.mine = true
+    self._conn = F.own(RunService.Heartbeat:Connect(function(dt)
+        local ok, err = pcall(self._update, self, math.clamp(dt, 0, 0.1))
+        if not ok and os.clock() - self.errT > 5 then
+            self.errT = os.clock()
+            F.log("stage step: " .. tostring(err))
+        end
+    end))
     return self
 end
 
 function SpacingSystem:Destroy()
-    if self._heartbeatConn then self._heartbeatConn:Disconnect() end
-    self:_release(self.A)
-    if self.B then self:_release(self.B) end
+    if self._conn then self._conn:Disconnect() end
+    self:_undraw(self.A)
+    if self.B then self:_undraw(self.B) end
 end
 
 function SpacingSystem:SetOpponent(char)
     if self.B and self.B.char == char then return end
-    if self.B then self:_goHome(self.B, true); self:_release(self.B) end
-    self.B = char and makeSpacingRig(char) or nil
+    if self.B then self:_undraw(self.B) end
+    self.B = char and SpacingSystem.rig(char) or nil
 end
 
 function SpacingSystem:SetEnabled(state)
     SPACING.enabled = state
     if not state then
-        self:_goHome(self.A, true)
-        if self.B then self:_goHome(self.B, true) end
+        self:_goHome(self.A)
+        if self.B then self:_goHome(self.B) end
     end
 end
 
-function SpacingSystem:_own(rig)
-    if not rig.anchored then
-        rig.anchored = true
-        rig.root.Anchored = true
-        rig.rotationOnly = rig.root.CFrame - rig.root.CFrame.Position
-    end
-end
-
-function SpacingSystem:_release(rig)
-    if rig.anchored then rig.anchored = false; rig.root.Anchored = false end
-end
-
--- Move this rig to a given step-in distance from home, along the line
--- between the two characters.
-function SpacingSystem:_moveTo(rig, otherRig, targetOffset, duration, easeName)
-    if not otherRig then return end
-    self:_own(rig)
-
-    -- respect the minimum gap so they never overlap
-    local gap = (rig.root.Position - otherRig.root.Position).Magnitude
-    local room = math.max(0, gap - SPACING.minGap)
-    local delta = targetOffset - rig.offset
-    if delta > room then targetOffset = rig.offset + room end
-
-    local axis = flatDirection(rig.home, otherRig.root.Position)
-    rig.startPos   = rig.root.Position
-    rig.endPos     = rig.home + axis * targetOffset
-    rig.moveStart  = os.clock()
-    rig.moveDur    = math.max(duration, 0.001)
-    rig.moveEaseFn = EASE[easeName] or EASE.SineOut
-    rig.moving     = true
-    rig.offset     = targetOffset
-end
-
-function SpacingSystem:_goHome(rig, instant)
-    rig.returning = true
-    if instant then
-        rig.offset = 0
-        rig.moving = false
-        if rig.anchored then
-            rig.root.CFrame = CFrame.new(rig.home) * rig.rotationOnly
+-- ---------- drawing a body somewhere else, on your screen ----------
+-- The joint between the root part and the body: the old kind (Motor6D) or
+-- the new one (an attachment on the root). Nothing here leaves your client.
+function SpacingSystem:_joint(rig)
+    if rig.joint and rig.joint.Parent then return true end
+    rig.joint = nil
+    local now = os.clock()
+    if not rig.root or not rig.root.Parent or now - rig.jointT < 1 then return false end
+    rig.jointT = now
+    for _, d in ipairs(rig.char:GetDescendants()) do
+        if d:IsA("Motor6D") and d.Part0 == rig.root then
+            rig.joint, rig.prop = d, "C0"
+            break
+        elseif d.ClassName == "AnimationConstraint" and d.Attachment0 and d.Attachment0.Parent == rig.root then
+            rig.joint, rig.prop = d.Attachment0, "CFrame"
         end
-        self:_release(rig)
-        rig.returning = false
+    end
+    if not rig.joint then return false end
+    rig.base = rig.joint[rig.prop]
+    return true
+end
+
+function SpacingSystem:_draw(rig, worldOff, roll)
+    if worldOff.Magnitude < 0.002 and roll == 0 then
+        self:_undraw(rig)
         return
     end
-    local other = (rig == self.A) and self.B or self.A
-    self:_moveTo(rig, other, 0, SPACING.returnTime, SPACING.returnEase)
+    if not self:_joint(rig) then return end
+    local v = rig.root.CFrame:VectorToObjectSpace(worldOff)
+    rig.joint[rig.prop] = CFrame.new(v) * CFrame.Angles(0, 0, roll) * rig.base
+    rig.drawn = true
 end
 
+function SpacingSystem:_undraw(rig)
+    if not rig.drawn then return end
+    rig.drawn = false
+    if rig.joint then pcall(function() rig.joint[rig.prop] = rig.base end) end
+end
+
+-- ---------- stepping ----------
 function SpacingSystem:_rigs(who)
     if who == self.A.char then return self.A, self.B end
     if self.B and who == self.B.char then return self.B, self.A end
     return nil, nil
 end
 
--- How far in this rig should be right now, given who's singing.
-function SpacingSystem:_wantedOffset(rig, other)
-    if not other then return 0 end
-    local both = rig.singing and other.singing
-    if not rig.singing then return rig.offset end
-    return SPACING.stepIn + (both and SPACING.bothBonus or 0)
+function SpacingSystem.homeOf(rig)
+    if not rig.axis or rig.offset < 0.05 then return rig.root.Position end
+    if rig.mine then return rig.root.Position - rig.axis * rig.offset end     -- the tug may have moved you since
+    return rig.home
+end
+
+-- how far up this one steps: to a quarter of the way short of the middle
+function SpacingSystem.wanted(rig, other)
+    local d = Tug.flat(SpacingSystem.homeOf(other) - SpacingSystem.homeOf(rig)).Magnitude
+    if d > SpacingSystem.TOO_FAR then return 0 end
+    local gap = SPACING.minGap
+    if proximityBlockEnabled then gap = math.max(gap, proximityBlockDist) end
+    return math.max(0, math.min(d * (0.5 - SPACING.quarter), (d - gap) / 2))
+end
+
+function SpacingSystem:_go(rig, to, time, easeName)
+    rig.from, rig.to, rig.t0 = rig.offset, to, os.clock()
+    rig.dur = math.max(time, math.abs(to - rig.offset) / SpacingSystem.SPEED, 0.05)
+    rig.ease = EASE[easeName] or EASE.SineOut
+    rig.moving = true
+end
+
+function SpacingSystem:_goHome(rig)
+    if not rig.root or math.abs(rig.offset) < 0.02 then
+        self:_forget(rig)
+        return
+    end
+    rig.returning = true
+    self:_go(rig, 0, SPACING.returnTime, SPACING.returnEase)
+end
+
+-- where they are now is where they stand
+function SpacingSystem:_forget(rig)
+    rig.offset, rig.from, rig.to, rig.hop = 0, 0, 0, 0
+    rig.moving, rig.returning, rig.axis, rig.home = false, false, nil, nil
+end
+
+-- a note of theirs, whatever they're doing: how fast they hit
+function SpacingSystem:Hit(who)
+    local rig = self:_rigs(who)
+    if rig then Tug.hit(rig.hits) end
 end
 
 function SpacingSystem:OnSingStart(who)
+    self:_sync()
     if not SPACING.enabled or not self.B then return end
     local rig, other = self:_rigs(who)
-    if not rig or not other then return end
+    if not rig or not rig.root or not other.root then return end
+    if rig == self.B and not SPACING.showThem then return end
+    if rig == self.A and self:_busy() then return end
 
-    rig.singing = true
+    rig.singing = (rig == self.A)          -- theirs only tells us when a note starts
     rig.lastNote = os.clock()
     rig.returning = false
-
-    -- step in, or deepen the step if you're both going
-    local want = self:_wantedOffset(rig, other)
-    if math.abs(want - rig.offset) > 0.02 then
-        self:_moveTo(rig, other, want, SPACING.stepTime, SPACING.stepEase)
+    if rig.offset < 0.05 and not rig.moving then
+        local way = Tug.flat(other.root.Position - rig.root.Position)
+        if way.Magnitude < 0.5 then return end
+        rig.axis, rig.home = way.Unit, rig.root.Position
+        rig.want = SpacingSystem.wanted(rig, other)
+        rig.stuck = nil
     end
-
-    -- the other side deepens too the moment you join in
-    if other.singing then
-        local ow = self:_wantedOffset(other, rig)
-        if math.abs(ow - other.offset) > 0.02 then
-            self:_moveTo(other, rig, ow, SPACING.stepTime, SPACING.stepEase)
-        end
+    if rig.axis and not rig.stuck and math.abs(rig.want - rig.to) > 0.02 then
+        self:_go(rig, rig.want, SPACING.stepTime, SPACING.stepEase)
     end
 end
 
--- Releasing a key does NOT send you home. Only the cooldown does, so
--- spamming notes keeps you planted where you stepped to.
+-- Letting go of a key doesn't send you back. Only going quiet does.
 function SpacingSystem:OnSingStop(who)
-    if not self.B then return end
     local rig = self:_rigs(who)
     if not rig then return end
+    if rig.singing then rig.lastNote = os.clock() end
     rig.singing = false
-    rig.lastNote = os.clock()
+end
+
+-- you're doing something else with your character
+function SpacingSystem:_busy()
+    local me = self.A.root
+    local hum = self.A.char and self.A.char:FindFirstChildOfClass("Humanoid")
+    if not me or not me.Parent or not hum or hum.Health <= 0 or me.Anchored or hum.Sit or hum.PlatformStand
+        or Fly.enabled or Fall.on or Ride.enabled or me.AssemblyRootPart ~= me then
+        return true
+    end
+    return hum.MoveDirection.Magnitude > 0.1 and hum.WalkSpeed > 0.5
+end
+
+-- is there floor to stand on there?
+function SpacingSystem:_floor(pos)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local skip = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then table.insert(skip, plr.Character) end
+    end
+    params.FilterDescendantsInstances = skip
+    pcall(function() params.RespectCanCollide = true end)
+    return Workspace:Raycast(pos, Vector3.new(0, -9, 0), params) ~= nil
+end
+
+-- move you along your step, for real
+function SpacingSystem:_moveMe(rig, other, want, dt)
+    local d = math.clamp(want - rig.offset, -SpacingSystem.SPEED * dt, SpacingSystem.SPEED * dt)
+    if math.abs(d) < 1e-4 then return end
+    local me = rig.root
+    local push = rig.axis * d
+    if d > 0 and other and other.root and other.root.Parent then
+        -- never closer than the gap, as they're drawn right now
+        local at = other.root.Position
+        if other.axis then at = at + other.axis * (other.shown or 0) end
+        local gap = SPACING.minGap
+        if proximityBlockEnabled then gap = math.max(gap, proximityBlockDist) end
+        local room = Tug.flat(at - me.Position):Dot(rig.axis) - gap
+        if room < d then
+            d = math.max(room, 0)
+            push = rig.axis * d
+        end
+        if d < 1e-4 then
+            rig.moving, rig.to = false, rig.offset
+            return
+        end
+    end
+    local dir = push / math.abs(d)
+    if Tug.blocked(me, dir, math.abs(d), 1.5) or not self:_floor(me.Position + push + dir) then
+        if d > 0 then
+            rig.moving, rig.to, rig.stuck = false, rig.offset, true      -- a wall or a ledge: stop here
+        else
+            self:_forget(rig)                                            -- the way back is shut: stay
+        end
+        return
+    end
+    if d < 0 then push = Tug.limit(me.Position, push) end                -- YOUR LINE still counts
+    me.CFrame = me.CFrame + push
+    Tug.shift(push)
+    rig.offset = rig.offset + d
+end
+
+-- your opponent is whoever you picked, and their newest body
+function SpacingSystem:_sync()
+    local tc = currentTarget and currentTarget.Character or nil
+    local b = self.B
+    if (b and b.char) ~= tc or (b and not b.root.Parent) then
+        if b then self:_undraw(b) end
+        self.B = tc and SpacingSystem.rig(tc) or nil
+    end
+    local a = self.A
+    if a.char and not a.root and a.char.Parent then
+        self.A = SpacingSystem.rig(a.char) or a
+        self.A.mine = true
+    end
+end
+
+-- both hitting fast: how hard to shake, 0 to 1 and a bit
+function SpacingSystem:_shakeWant()
+    if not SPACING.shake or not self.B then return 0 end
+    local slow = math.min(Tug.rate(self.A.hits), Tug.rate(self.B.hits))
+    if slow < SPACING.shakeAt then return 0 end
+    return math.min(slow / SPACING.shakeAt, 1.8)
 end
 
 function SpacingSystem:_update(dt)
-    local rigs = self.B and { self.A, self.B } or { self.A }
-    local now = os.clock()
+    self:_sync()
+    local A, B, now = self.A, self.B, os.clock()
+    if not A.root or not A.root.Parent then return end
 
-    for _, rig in ipairs(rigs) do
-        local other = (rig == self.A) and self.B or self.A
-
-        -- cooldown: quiet for long enough, head back to the start
-        if SPACING.enabled and rig.offset ~= 0 and not rig.singing
-            and not rig.returning and (now - rig.lastNote) > SPACING.returnDelay then
-            self:_goHome(rig, false)
+    if A.axis then
+        if self:_busy() then
+            self:_forget(A)                        -- walked off, sat down, flew: that's your spot now
+        elseif not B and not A.returning then
+            self:_goHome(A)
         end
+    end
 
-        if rig.anchored then
-            local pos
+    for _, rig in ipairs({ A, B }) do
+        local other = (rig == A) and B or A
+        if rig.axis then
+            if not rig.singing and not rig.returning and now - rig.lastNote > SPACING.returnDelay then
+                self:_goHome(rig)
+            end
+            local want, hop = rig.offset, 0
             if rig.moving then
-                local a = math.clamp((now - rig.moveStart) / rig.moveDur, 0, 1)
-                pos = rig.startPos:Lerp(rig.endPos, rig.moveEaseFn(a))
-                if a >= 1 then
+                local p = math.clamp((now - rig.t0) / rig.dur, 0, 1)
+                want = rig.from + (rig.to - rig.from) * rig.ease(p)
+                if rig.to > rig.from then hop = math.sin(math.pi * p) * SPACING.hop end
+                if p >= 1 and (rig ~= A or math.abs(want - rig.offset) < 0.01) then
                     rig.moving = false
-                    -- arrived home: give the character back to the player
-                    if rig.returning and math.abs(rig.offset) < 0.02 then
-                        rig.returning = false
-                        self:_release(rig)
-                    end
+                    if rig == A then self:_moveMe(rig, other, want, dt) else rig.offset = want end
+                    if rig.returning then self:_forget(rig) end
+                elseif rig == A then
+                    self:_moveMe(rig, other, want, dt)
+                else
+                    rig.offset = want
                 end
-            else
-                pos = rig.endPos
             end
-            if rig.anchored and pos then
-                rig.root.CFrame = CFrame.new(pos) * rig.rotationOnly
-            end
+            rig.hop = rig.moving and hop or 0
         end
+    end
+
+    -- ---------- what's only drawn ----------
+    self.amp = self.amp + (self:_shakeWant() - self.amp) * (1 - math.exp(-dt * 8))
+    if self.amp < 0.01 then self.amp = 0 end
+    for _, rig in ipairs({ A, B }) do
+        local off, roll = Vector3.new(0, rig.hop or 0, 0), 0
+        if rig == B and rig.axis then
+            -- if they really walk up themselves, draw that much less
+            local real = Tug.flat(rig.root.Position - rig.home):Dot(rig.axis)
+            rig.shown = math.max(rig.offset - math.max(real, 0), 0)
+            if math.abs(real) > 12 then self:_forget(rig); rig.shown = 0 end
+            off = off + (rig.axis or Vector3.new(0, 0, 0)) * rig.shown
+        end
+        if self.amp > 0 then
+            local a = self.amp * SPACING.shakeAmt
+            off = off + Vector3.new(math.random() * 2 - 1, (math.random() * 2 - 1) * 0.35, math.random() * 2 - 1) * a
+            roll = (math.random() * 2 - 1) * a * 0.35
+        end
+        self:_draw(rig, off, roll)
     end
 end
 
 -- ============================================================
---  SPACING GUI
+--  STAGE STEP GUI
 -- ============================================================
--- Built once from buildTab_Settings. It drives the SPACING config table and
--- the current `spacing` instance, so respawning never rebuilds the UI.
+-- Built once from buildTab_Settings, and returns the y the next section
+-- starts at. It drives the SPACING config table and the current `spacing`
+-- instance, so respawning never rebuilds the UI.
 function F.buildSpacingUI(page, startY)
-    if not page then return end
+    local C = Color3.fromRGB
+    local GREY, OFF, ON, PINK, BLUE = C(130,130,150), C(35,35,55), C(60,190,120), C(255,80,180), C(0,200,255)
+    local y = startY
 
-    F.makeDivider(page, startY, Color3.fromRGB(0,200,255))
-    local title = F.makeLabel(page, "DYNAMIC SPACING", UDim2.new(0,8,0,startY+6),
-        UDim2.new(1,-16,0,22), Color3.fromRGB(255,80,180), Enum.TextXAlignment.Left, 12)
-    title.Font = Enum.Font.GothamBold
-    F.makeLabel(page, "Step in when you sing. Both singing closes the gap further. Spamming notes holds the position; going quiet sends you back.",
-        UDim2.new(0,8,0,startY+28), UDim2.new(1,-16,0,40), Color3.fromRGB(130,130,150), Enum.TextXAlignment.Left, 9)
+    F.makeDivider(page, y, BLUE)
+    F.makeLabel(page, "🎤 STAGE STEP", UDim2.new(0,8,0,y+6), UDim2.new(1,-16,0,22), PINK, Enum.TextXAlignment.Left, 12)
+    local help = F.makeLabel(page, "Sing and you step up toward them, stopping short of the middle. Same for your opponent. Go quiet and you step back; walk and you stay where you are. Your step is real. Theirs, the hop and the shake are only on your screen.",
+        UDim2.new(0,8,0,y+30), UDim2.new(1,-16,0,44), GREY, Enum.TextXAlignment.Left, 9)
+    help.TextWrapped = true
+    help.TextYAlignment = Enum.TextYAlignment.Top
+    y = y + 80
 
-    local toggleBtn = F.makeBtn(page, SPACING.enabled and "SPACING ON" or "SPACING OFF",
-        UDim2.new(0,8,0,startY+70), UDim2.new(0,190,0,28),
-        SPACING.enabled and Color3.fromRGB(60,190,120) or Color3.fromRGB(35,35,55), nil, 10)
-    toggleBtn.MouseButton1Click:Connect(function()
-        if spacing then spacing:SetEnabled(not SPACING.enabled) else SPACING.enabled = not SPACING.enabled end
-        toggleBtn.Text = SPACING.enabled and "SPACING ON" or "SPACING OFF"
-        toggleBtn.BackgroundColor3 = SPACING.enabled and Color3.fromRGB(60,190,120) or Color3.fromRGB(35,35,55)
-    end)
-
-    local homeBtn = F.makeBtn(page, "RETURN NOW", UDim2.new(0,206,0,startY+70),
-        UDim2.new(0,190,0,28), Color3.fromRGB(70,120,255), nil, 10)
-    homeBtn.MouseButton1Click:Connect(function()
-        if spacing then
-            spacing:_goHome(spacing.A, false)
-            if spacing.B then spacing:_goHome(spacing.B, false) end
+    local function toggle(x, atY, name, get, set)
+        local b = F.makeBtn(page, "", UDim2.new(0,x,0,atY), UDim2.new(0,190,0,28), OFF, nil, 10)
+        local function paint()
+            b.Text = name .. (get() and ": ON" or ": OFF")
+            b.BackgroundColor3 = get() and ON or OFF
         end
+        b.MouseButton1Click:Connect(function() set(not get()); paint() end)
+        paint()
+    end
+    toggle(8, y, "STAGE STEP", function() return SPACING.enabled end, function(v)
+        if spacing then spacing:SetEnabled(v) else SPACING.enabled = v end
     end)
+    local homeBtn = F.makeBtn(page, "STEP BACK NOW", UDim2.new(0,206,0,y), UDim2.new(0,190,0,28), C(70,120,255), nil, 10)
+    homeBtn.MouseButton1Click:Connect(function()
+        if not spacing then return end
+        spacing:_goHome(spacing.A)
+        if spacing.B then spacing:_goHome(spacing.B) end
+    end)
+    y = y + 34
+    toggle(8, y, "SHOW THEIR STEP", function() return SPACING.showThem end, function(v)
+        SPACING.showThem = v
+        if not v and spacing and spacing.B then spacing:_goHome(spacing.B) end
+    end)
+    toggle(206, y, "SHAKE WHEN BOTH FAST", function() return SPACING.shake end, function(v) SPACING.shake = v end)
+    y = y + 36
 
-    local oppLbl = F.makeLabel(page, "Opponent: none", UDim2.new(0,8,0,startY+104),
-        UDim2.new(1,-16,0,18), Color3.fromRGB(0,200,255), Enum.TextXAlignment.Left, 10)
+    local oppLbl = F.makeLabel(page, "Opponent: none", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,18), BLUE, Enum.TextXAlignment.Left, 10)
     task.spawn(function()
         while F.alive do
             task.wait(0.5)
             if not oppLbl.Parent then break end
-            local n = (spacing and spacing.B and spacing.B.char and spacing.B.char.Name)
-                or (currentTarget and currentTarget.Name)
-            oppLbl.Text = "Opponent: " .. (n or "none")
+            local s = "Opponent: " .. (currentTarget and currentTarget.Name or "none")
+            if spacing and spacing.B then
+                s = s .. string.format("  ·  you %.1f/s, them %.1f/s", Tug.rate(spacing.A.hits), Tug.rate(spacing.B.hits))
+            end
+            oppLbl.Text = s
         end
     end)
+    y = y + 22
 
-    local searchBox = F.makeBox(page, UDim2.new(0,8,0,startY+126), UDim2.new(1,-16,0,28), "Search player name...")
+    local searchBox = F.makeBox(page, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,28), "Search player name...")
     local results = Instance.new("ScrollingFrame")
-    results.Size = UDim2.new(1,-16,0,84); results.Position = UDim2.new(0,8,0,startY+160)
-    results.BackgroundColor3 = Color3.fromRGB(12,11,18); results.BackgroundTransparency = 0.25
+    results.Size = UDim2.new(1,-16,0,84); results.Position = UDim2.new(0,8,0,y+34)
+    results.BackgroundColor3 = C(12,11,18); results.BackgroundTransparency = 0.25
     results.BorderSizePixel = 0; results.ScrollBarThickness = 3
     results.CanvasSize = UDim2.new(0,0,0,0); results.AutomaticCanvasSize = Enum.AutomaticSize.Y
     results.Parent = page; F.uiCorner(results, UDim.new(0,6))
     local rl = Instance.new("UIListLayout"); rl.Padding = UDim.new(0,2); rl.Parent = results
-
     local function refreshResults(q)
         for _, c in ipairs(results:GetChildren()) do
             if c:IsA("TextButton") then c:Destroy() end
@@ -15315,12 +15724,9 @@ function F.buildSpacingUI(page, startY)
         q = q:lower()
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LocalPlayer and plr.Name:lower():find(q, 1, true) then
-                local row = F.makeBtn(results, plr.Name, UDim2.new(0,2,0,0),
-                    UDim2.new(1,-4,0,24), Color3.fromRGB(28,28,42), nil, 9)
+                local row = F.makeBtn(results, plr.Name, UDim2.new(0,2,0,0), UDim2.new(1,-4,0,24), C(28,28,42), nil, 9)
                 row.MouseButton1Click:Connect(function()
-                    if not plr.Character then F.notify("They have no character yet", "warn"); return end
-                    if spacing then spacing:SetOpponent(plr.Character) end
-                    oppLbl.Text = "Opponent: " .. plr.Name
+                    F.pickOpponent(plr)
                     searchBox.Text = ""
                     refreshResults("")
                 end)
@@ -15328,63 +15734,48 @@ function F.buildSpacingUI(page, startY)
         end
     end
     searchBox:GetPropertyChangedSignal("Text"):Connect(function() refreshResults(searchBox.Text) end)
+    y = y + 128
 
     local rows = {
-        { key = "stepIn",      label = "STEP-IN DISTANCE",  min = 0,   max = 8,  fmt = "%.2f" },
-        { key = "bothBonus",   label = "BOTH-SINGING BONUS",min = 0,   max = 6,  fmt = "%.2f" },
-        { key = "stepTime",    label = "STEP TIME (s)",     min = 0.05,max = 2,  fmt = "%.2f" },
-        { key = "returnDelay", label = "RETURN COOLDOWN (s)",min = 0.5,max = 10, fmt = "%.2f" },
-        { key = "returnTime",  label = "RETURN TIME (s)",   min = 0.1, max = 3,  fmt = "%.2f" },
-        { key = "minGap",      label = "MINIMUM GAP",       min = 0,   max = 10, fmt = "%.2f" },
+        { key = "quarter",     label = "SHORT OF THE MIDDLE (0.25 = a quarter)", min = 0.05, max = 0.45, fmt = "%.2f" },
+        { key = "hop",         label = "STEP-UP HOP (studs)",     min = 0,    max = 2,   fmt = "%.2f" },
+        { key = "stepTime",    label = "STEP TIME (s)",           min = 0.05, max = 2,   fmt = "%.2f" },
+        { key = "returnDelay", label = "STEP BACK AFTER (s)",     min = 0.5,  max = 10,  fmt = "%.2f" },
+        { key = "returnTime",  label = "STEP BACK TIME (s)",      min = 0.1,  max = 3,   fmt = "%.2f" },
+        { key = "minGap",      label = "MINIMUM GAP (studs)",     min = 0,    max = 10,  fmt = "%.2f" },
+        { key = "shakeAt",     label = "SHAKE AT (notes/s, both)", min = 1,   max = 8,   fmt = "%.1f" },
+        { key = "shakeAmt",    label = "SHAKE SIZE (studs)",      min = 0.02, max = 0.5, fmt = "%.2f" },
     }
-    for i, row in ipairs(rows) do
-        local ry = startY + 254 + (i-1) * 42
-        F.makeLabel(page, row.label, UDim2.new(0,8,0,ry), UDim2.new(0,220,0,18),
-            Color3.fromRGB(160,160,160), Enum.TextXAlignment.Left, 10)
-        local vlbl = F.makeLabel(page, string.format(row.fmt, SPACING[row.key]),
-            UDim2.new(0,306,0,ry), UDim2.new(0,90,0,18), Color3.fromRGB(255,80,180), Enum.TextXAlignment.Right, 10)
+    for _, row in ipairs(rows) do
+        F.makeLabel(page, row.label, UDim2.new(0,8,0,y), UDim2.new(0,290,0,18), C(160,160,160), Enum.TextXAlignment.Left, 10)
+        local vlbl = F.makeLabel(page, string.format(row.fmt, SPACING[row.key]), UDim2.new(0,306,0,y), UDim2.new(0,90,0,18),
+            PINK, Enum.TextXAlignment.Right, 10)
         F.regText(vlbl)
-        local ck, cfm = row.key, row.fmt
-        F.makeSlider(page, UDim2.new(0,8,0,ry+20), UDim2.new(1,-16,0,12),
-            row.min, row.max, SPACING[row.key], function(v)
-                SPACING[ck] = v
-                vlbl.Text = string.format(cfm, v)
-            end)
-    end
-
-    -- easing pickers
-    local eY = startY + 254 + #rows * 42 + 6
-    F.makeLabel(page, "STEP EASING", UDim2.new(0,8,0,eY), UDim2.new(1,-16,0,18),
-        Color3.fromRGB(160,160,160), Enum.TextXAlignment.Left, 10)
-    local stepBtns = {}
-    for i, name in ipairs(EASE_ORDER) do
-        local b = F.makeBtn(page, name, UDim2.new(0, 8 + (i-1) * 78, 0, eY + 20),
-            UDim2.new(0, 74, 0, 24),
-            name == SPACING.stepEase and Color3.fromRGB(255,80,180) or Color3.fromRGB(35,35,55), nil, 8)
-        stepBtns[name] = b
-        b.MouseButton1Click:Connect(function()
-            SPACING.stepEase = name
-            for n, bb in pairs(stepBtns) do
-                bb.BackgroundColor3 = (n == name) and Color3.fromRGB(255,80,180) or Color3.fromRGB(35,35,55)
-            end
+        F.makeSlider(page, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), row.min, row.max, SPACING[row.key], function(v)
+            SPACING[row.key] = v
+            vlbl.Text = string.format(row.fmt, v)
         end)
+        y = y + 42
     end
+    y = y + 6
 
-    F.makeLabel(page, "RETURN EASING", UDim2.new(0,8,0,eY+52), UDim2.new(1,-16,0,18),
-        Color3.fromRGB(160,160,160), Enum.TextXAlignment.Left, 10)
-    local retBtns = {}
-    for i, name in ipairs(EASE_ORDER) do
-        local b = F.makeBtn(page, name, UDim2.new(0, 8 + (i-1) * 78, 0, eY + 72),
-            UDim2.new(0, 74, 0, 24),
-            name == SPACING.returnEase and Color3.fromRGB(0,200,255) or Color3.fromRGB(35,35,55), nil, 8)
-        retBtns[name] = b
-        b.MouseButton1Click:Connect(function()
-            SPACING.returnEase = name
-            for n, bb in pairs(retBtns) do
-                bb.BackgroundColor3 = (n == name) and Color3.fromRGB(0,200,255) or Color3.fromRGB(35,35,55)
-            end
-        end)
+    local function easing(label, key, col)
+        F.makeLabel(page, label, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,18), C(160,160,160), Enum.TextXAlignment.Left, 10)
+        local btns = {}
+        local function paint()
+            for n, b in pairs(btns) do b.BackgroundColor3 = (n == SPACING[key]) and col or OFF end
+        end
+        for i, name in ipairs(EASE_ORDER) do
+            local b = F.makeBtn(page, name, UDim2.new(0, 8 + (i-1) * 78, 0, y + 20), UDim2.new(0, 74, 0, 24), OFF, nil, 8)
+            btns[name] = b
+            b.MouseButton1Click:Connect(function() SPACING[key] = name; paint() end)
+        end
+        paint()
+        y = y + 52
     end
+    easing("STEP EASING", "stepEase", PINK)
+    easing("STEP BACK EASING", "returnEase", BLUE)
+    return y + 12
 end
 
 -- ============================================================
@@ -20197,12 +20588,11 @@ function F.buildTab_Settings(pages)
 
     local spY = F.buildTugUI(pg6, 490)
 
-    -- spacing owns the next 610 or so
-    F.buildSpacingUI(pg6, spY)
+    local afterStep = F.buildSpacingUI(pg6, spY)
     -- ============================================================
     -- ── SAVE / LOAD ──
     -- ============================================================
-    local svY = spY + 650
+    local svY = afterStep
     F.makeDivider(pg6, svY, Color3.fromRGB(120,220,160))
     local svTitle = F.makeLabel(pg6, "SAVE / LOAD", UDim2.new(0,8,0,svY+6),
         UDim2.new(1,-16,0,20), Color3.fromRGB(120,220,160), Enum.TextXAlignment.Left, 12)
@@ -20622,15 +21012,16 @@ function F.buildGUI()
     notifyLayout.Padding = UDim.new(0, 6)
     notifyLayout.Parent = notifyContainer
 
-    local MAIN_W, MAIN_H = 440, 620
+    local MAIN_W, MAIN_H, BAR = Funk.W, Funk.H, Funk.BAR
+    notifyContainer.ZIndex = F.silZ(60)      -- toasts over the menu, not under it
     local main = Instance.new("Frame")
     main.Name = "Main"; main.Size = UDim2.new(0,MAIN_W,0,MAIN_H)
-    main.Position = UDim2.new(0,60,0,60)
-    main.BackgroundTransparency = 0.02
+    main.Position = UDim2.new(0,40,0,40)
     main.BorderSizePixel = 0; main.Active = true; main.Draggable = true
     main.ClipsDescendants = true
-    main.Parent = sg; F.uiCorner(main, UDim.new(0,6))
-    -- rim in every colour, indigo body, halftone, stripes, graffiti (FUNKIN' SKIN)
+    main.Parent = sg; F.uiCorner(main, UDim.new(0,2))
+    Funk.curves, Funk.sheetOpen, Funk.micSize, Funk.activeScale = nil, false, 1, nil
+    -- cream paper with big faint letters (FUNKIN' SKIN)
     local pattern = Funk.dressMain(main)
 
     notesLayer = Instance.new("Frame")
@@ -20661,21 +21052,20 @@ function F.buildGUI()
         line.Parent = scanlineHolder
     end
 
-    -- the menu's yellow bar: stripes, shine, note-colour logo, the title
-    -- bumping to the beat and a version sticker
+    -- the black strip, and the corner with the microphone in it
     local titleBar = Instance.new("Frame")
-    titleBar.Size = UDim2.new(1,0,0,40)
-    titleBar.BorderSizePixel = 0; titleBar.ZIndex = 3; titleBar.Parent = main
-    Funk.dressTitle(titleBar)
-    Funk.rule(main, 40)
+    titleBar.Size = UDim2.new(1,0,0,BAR)
+    titleBar.BorderSizePixel = 0; titleBar.ZIndex = 7; titleBar.Parent = main
+    local corner = Funk.dressTitle(titleBar, main)
+    corner.MouseButton1Click:Connect(function() F.selectTab(nil) end)
 
     local toggleBtn = F.makeBtn(titleBar, "HIDE",
-        UDim2.new(1,-70,0,8), UDim2.new(0,58,0,24), Color3.fromRGB(34,31,46), nil, 10)
+        UDim2.new(0,236,0,4), UDim2.new(0,58,0,22), Color3.fromRGB(34,31,46), nil, 10)
 
     -- UNLOAD: removes the script and puts the game back. Two clicks, so a
     -- stray one while dragging the panel can't end your session.
     local unloadBtn = F.makeBtn(titleBar, "UNLOAD",
-        UDim2.new(1,-138,0,8), UDim2.new(0,62,0,24), Color3.fromRGB(34,31,46), nil, 10)
+        UDim2.new(0,300,0,4), UDim2.new(0,62,0,22), Color3.fromRGB(34,31,46), nil, 10)
     local unloadArmed = -math.huge
     unloadBtn.MouseButton1Click:Connect(function()
         if os.clock() - unloadArmed < 3 then
@@ -20693,28 +21083,18 @@ function F.buildGUI()
         end)
     end)
 
-    -- every tab on screen at once: a two-row menu, each tab in a note colour
-    local TAB_H = 59
-    local tabBar = Instance.new("Frame")
-    tabBar.Size = UDim2.new(1,-12,0,TAB_H); tabBar.Position = UDim2.new(0,6,0,47)
-    tabBar.BackgroundTransparency = 1
-    tabBar.BorderSizePixel = 0; tabBar.ZIndex = 2; tabBar.Parent = main
-    local tabGrid = Instance.new("UIGridLayout")
-    tabGrid.CellSize = UDim2.new(1/6, -4, 0, 27)
-    tabGrid.CellPadding = UDim2.new(0, 4, 0, 5)
-    tabGrid.SortOrder = Enum.SortOrder.LayoutOrder
-    tabGrid.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    tabGrid.Parent = tabBar
-
-    local TOP = 47 + TAB_H + 6
-    Funk.rule(main, TOP - 3)
-    local contentArea = Instance.new("Frame")
-    contentArea.Size = UDim2.new(1,0,1,-TOP)
-    contentArea.Position = UDim2.new(0,0,0,TOP)
-    contentArea.BackgroundTransparency = 1; contentArea.ZIndex = 2
-    contentArea.ClipsDescendants = true          -- a page sliding in stays inside
-    contentArea.Parent = main
+    -- your character on the right, the pages that slide in over it, and
+    -- the tabs down the left
+    Funk.makeHero(main)
+    local contentArea, backBtn = Funk.makeSheet(main)
+    backBtn.MouseButton1Click:Connect(function() F.selectTab(nil) end)
     Funk.makeSweep(contentArea)
+    local list = Funk.make("ScrollingFrame", main, {
+        Name = "Tabs", Position = UDim2.new(0, 0, 0, BAR), Size = UDim2.new(0, Funk.LIST_W, 1, -BAR),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0, ZIndex = 3,
+        ScrollingDirection = Enum.ScrollingDirection.Y, ClipsDescendants = true,
+    })
+    Funk.list = list
 
     local tabNames   = { "📋 BINDS", "👯 COPY", "💪 ARMS", "✂ CUTTER", "🎥 CAM", "✈ FLY", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
     local pages      = {}
@@ -20729,33 +21109,46 @@ function F.buildGUI()
         page.CanvasSize = UDim2.new(0,0,0,0)
         page.AutomaticCanvasSize = Enum.AutomaticSize.Y
         page.ZIndex = 2
-        page.Visible = (i == 1); page.Parent = contentArea
+        page.Visible = false; page.Parent = contentArea
         pages[name] = page
         Funk.pages[page] = true
 
         local tb = Instance.new("TextButton")
         tb.Name = name
-        tb.LayoutOrder = i
-        tb.Text = Funk.tabLabel(name)
+        tb.Size = UDim2.new(0, 470, 0, 76)
         tb.BorderSizePixel = 0; tb.AutoButtonColor = false
-        tb.Parent = tabBar
-        Funk.dressTab(tb, i)
-        Funk.paintTab(tb, i == 1, true)
+        tb.Parent = list
+        local st = Funk.dressTab(tb, i, name)
+        st.y = 16 + (i - 1) * 94
+        tb.Position = UDim2.new(0, st.dx - 48, 0, st.y)
+        Funk.paintTab(tb, false, true)
 
         tabButtons[name] = tb
-        tb.MouseButton1Click:Connect(function() F.selectTab(name) end)
+        -- the open tab again: back to your character
+        tb.MouseButton1Click:Connect(function()
+            if F.shownTab == name then F.selectTab(nil) else F.selectTab(name) end
+        end)
     end
+    list.CanvasSize = UDim2.new(0, 0, 0, 16 + #tabNames * 94 + 8)
 
-    -- lets the tour (and anything else) switch tabs from code
+    -- lets the tour (and anything else) switch tabs from code; nil goes
+    -- back to your character
     F.tabButtons = tabButtons
-    local shownTab = tabNames[1]
+    F.shownTab = nil
     F.selectTab = function(name)
-        if not pages[name] then return end
-        local changed = (name ~= shownTab)
-        shownTab = name
-        for n, p in pairs(pages) do p.Visible = (n == name) end
+        if name ~= nil and not pages[name] then return end
+        local changed = (name ~= F.shownTab)
+        F.shownTab = name
+        -- going back, the page stays up while its sheet slides away
+        if name then
+            for n, p in pairs(pages) do p.Visible = (n == name) end
+        end
         for n, btn in pairs(tabButtons) do Funk.paintTab(btn, n == name) end
-        if changed then Funk.enterPage(pages[name]) end
+        Funk.openSheet(name ~= nil, name and Funk.tabLabel(name))
+        if name and changed then
+            Funk.enterPage(pages[name])
+            Funk.centerTab(tabButtons[name])
+        end
     end
 
     -- one tab failing to build mustn't stop the tabs after it from building
@@ -20779,27 +21172,26 @@ function F.buildGUI()
     pcall(Funk.applyTheme, currentThemeName)
     Funk.startLoop()
 
-    F.setPanelOpen = function(open)
-        if guiVisible ~= open then
-            guiVisible = open
-            toggleBtn.Text = guiVisible and "HIDE" or "SHOW"
-            main.Size = UDim2.new(0, MAIN_W, 0, guiVisible and MAIN_H or 40)
+    -- folded, it's just the strip with its buttons
+    local function panelSize()
+        return guiVisible and UDim2.new(0, MAIN_W, 0, MAIN_H) or UDim2.new(0, 374, 0, BAR)
+    end
+    local function fold(open, instant)
+        guiVisible = open
+        toggleBtn.Text = open and "HIDE" or "SHOW"
+        corner.Visible = open
+        if instant then
+            main.Size = panelSize()
+        else
+            TweenService:Create(main, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+                { Size = panelSize() }):Play()
         end
     end
+    F.setPanelOpen = function(open)
+        if guiVisible ~= open then fold(open, true) end
+    end
 
-    toggleBtn.MouseButton1Click:Connect(function()
-        guiVisible = not guiVisible
-        toggleBtn.Text = guiVisible and "HIDE" or "SHOW"
-        local targetSize
-        if guiVisible then
-            targetSize = UDim2.new(0, MAIN_W, 0, MAIN_H)
-        else
-            targetSize = UDim2.new(0, MAIN_W, 0, 40)
-        end
-        TweenService:Create(main, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-            Size = targetSize
-        }):Play()
-    end)
+    toggleBtn.MouseButton1Click:Connect(function() fold(not guiVisible) end)
 
     F.startVisualizerLoops()
     Menu.W, Menu.H = MAIN_W, MAIN_H
