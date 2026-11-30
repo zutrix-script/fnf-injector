@@ -33,12 +33,14 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.3.1
+      * The menu from v7.2.12 is back.
+      * STAGE STEP: once your opponent has stopped, your next note sends
+        them back straight away (on your screen). THEY'VE STOPPED AFTER
+        sets how long without a note counts as stopped.
+
     v7.3.0
-      * NEW MENU: the tabs are retro capsules down the left, on a curve.
-        Click one and its page slides in on the right. BACK, the
-        microphone, or the same tab again takes you back to your
-        character, who stands there and poses along with you. A tab's
-        light is on while something in it is running.
+      * A new menu (taken out again in v7.3.1).
       * SETTINGS > STAGE STEP (was DYNAMIC SPACING): sing and you step
         up toward them, stopping a quarter of the way short of the
         middle. Same for your opponent, on your screen. Go quiet and
@@ -356,7 +358,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.3.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.3.1"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -974,7 +976,7 @@ local Menu = {
     auto  = true,   -- shrink to fit small screens (phones), never grow past normal
     scale = 1,      -- your own size on top of that
     main = nil, scaleObj = nil, current = 1, clamping = false,
-    W = 930, H = 580,
+    W = 440, H = 620,
 }
 
 -- ============================================================
@@ -1346,6 +1348,7 @@ local Funk = {
     TAG    = Font.new("rbxasset://fonts/families/PermanentMarker.json"),   -- the graffiti tag in the backdrop only
 
     YELLOW = Color3.fromRGB(255, 218, 64),
+    MENU   = Color3.fromRGB(255, 222, 92),    -- the title bar, the menu's yellow
     CYAN   = Color3.fromRGB(0, 229, 255),
     PURPLE = Color3.fromRGB(176, 76, 255),
     PINK   = Color3.fromRGB(255, 72, 196),
@@ -1360,9 +1363,8 @@ local Funk = {
     -- live
     main = nil, loop = nil, t = 0, mono = false,
     rim = nil, rimGrad = nil, bodyGrad = nil, pattern = nil,
-    titleBar = nil, titleText = nil, titleScale = nil,
+    titleBar = nil, titleText = nil, titleScale = nil, stripes = nil, sheen = nil,
     sweep = nil, activeScale = nil,
-    list = nil, sheet = nil, sheetOpen = false, hero = nil, corner = nil, words = nil,
     noSkin = {}, pending = {}, flushing = false, fitQ = {},
 }
 Funk.TAB_COLORS = { Funk.PINK, Funk.CYAN, Funk.GREEN, Funk.RED, Funk.YELLOW }
@@ -1376,7 +1378,7 @@ do
     Funk.edges    = weak()   -- button -> its rim
     Funk.hover    = weak()   -- button -> the pointer is on it
     Funk.txt      = weak()   -- button -> the text colour its builder chose
-    Funk.tabs     = weak()   -- tab button -> its pieces
+    Funk.tabs     = weak()   -- tab button -> { col, edge, scale, active, hover }
     Funk.dividers = weak()   -- section dividers (F.makeDivider)
     Funk.pages    = weak()   -- the tab pages
     Funk.backs    = weak()   -- page -> the frame its section panels sit in
@@ -3661,7 +3663,7 @@ function Save.collect()
             enabled = SPACING.enabled, quarter = SPACING.quarter, hop = SPACING.hop,
             stepTime = SPACING.stepTime, returnDelay = SPACING.returnDelay,
             returnTime = SPACING.returnTime, minGap = SPACING.minGap,
-            stepEase = SPACING.stepEase, returnEase = SPACING.returnEase,
+            stepEase = SPACING.stepEase, returnEase = SPACING.returnEase, theyStop = SPACING.theyStop,
             showThem = SPACING.showThem, shake = SPACING.shake,
             shakeAt = SPACING.shakeAt, shakeAmt = SPACING.shakeAmt,
         },
@@ -3916,6 +3918,7 @@ function Save.apply(d, silentUi)
         copyInto(SPACING, d.spacing)
         SPACING.quarter = math.clamp(SPACING.quarter, 0.05, 0.45)
         SPACING.hop = math.clamp(SPACING.hop, 0, 2)
+        SPACING.theyStop = math.clamp(SPACING.theyStop, 0.2, 3)
         SPACING.shakeAt = math.clamp(SPACING.shakeAt, 1, 8)
         SPACING.shakeAmt = math.clamp(SPACING.shakeAmt, 0.02, 0.5)
     end)
@@ -7436,8 +7439,7 @@ function Intro.pulseTab(name)
     local s = Instance.new("UIStroke")
     s.Name = "TourPulse"
     s.Color = Color3.fromRGB(255, 220, 90)
-    s.Thickness = 4
-    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Thickness = 2
     s.Parent = btn
     Intro.pulse = s
     task.spawn(function()
@@ -7451,7 +7453,7 @@ end
 function Intro.endTour()
     if Intro.pulse then Intro.pulse:Destroy(); Intro.pulse = nil end
     if Intro.tourGui then Intro.tourGui:Destroy(); Intro.tourGui = nil end
-    if F.selectTab then F.selectTab(nil) end
+    if F.selectTab then F.selectTab("📋 BINDS") end
     Intro.markSeen()
 end
 
@@ -7905,10 +7907,8 @@ local function countParts(char)
 end
 
 -- A still copy of a character whose parts get placed by hand every frame.
-Vid.partCount = countParts
-function Vid.stageClone(char, parent)
-    parent = parent or Vid.stage.vp
-    if not char or not char.Parent or not parent then return nil end
+function Vid.stageClone(char)
+    if not char or not char.Parent or not Vid.stage.vp then return nil end
     local was = char.Archivable
     char.Archivable = true
     local ok, clone = pcall(function() return char:Clone() end)
@@ -7950,7 +7950,7 @@ function Vid.stageClone(char, parent)
     end
 
     clone.Name = "StageCopy"
-    clone.Parent = parent
+    clone.Parent = Vid.stage.vp
     return { char = char, clone = clone, map = map, count = countParts(char) }
 end
 
@@ -8626,7 +8626,7 @@ end
 
 -- ============================================================
 --  MENU SIZE
---  The panel is laid out at 930 x 580. On a phone that's bigger
+--  The panel is laid out at 440 x 620. On a phone that's taller
 --  than the screen, so it's scaled as a whole (everything inside
 --  keeps its layout) to fit, and kept on-screen when dragged.
 -- ============================================================
@@ -13585,143 +13585,132 @@ function Funk.halftone(parent, anchor, origin, cols, rows, col, tr)
     return holder
 end
 
--- The window: cream paper with big faint letters, a black strip across the
--- top that swells into a corner with the microphone in it, the retro tabs
--- down the left and your character on the right. Opening a tab slides its
--- page in over the character. All drawn from frames; no images.
-Funk.W, Funk.H, Funk.BAR, Funk.LIST_W = 930, 580, 30, 446
-Funk.PAGE_W = 466
-Funk.PIXEL = Font.new("rbxasset://fonts/families/PressStart2P.json")     -- the tabs' lettering
-Funk.BLOCK = Font.new("rbxasset://fonts/families/LuckiestGuy.json")      -- the faint letters behind
-Funk.CAPS = {                                  -- the tabs' colours: resting, open
-    STEEL = Color3.fromRGB(54, 96, 148), STEEL_LO = Color3.fromRGB(30, 58, 98),
-    SIDE  = Color3.fromRGB(116, 150, 172), SIDE_ON = Color3.fromRGB(164, 212, 232),
-    BODY  = Color3.fromRGB(199, 194, 146), BODY_ON = Color3.fromRGB(252, 244, 178),
-    LED   = Color3.fromRGB(8, 8, 32),      LED_TXT = Color3.fromRGB(150, 186, 250),
-    OUT   = Color3.fromRGB(66, 120, 196),
-    LIGHT = Color3.fromRGB(42, 42, 44),    LIGHT_ON = Color3.fromRGB(176, 240, 30),
-    STAR  = Color3.fromRGB(196, 62, 110),  STAR_ON = Color3.fromRGB(255, 190, 40),
-}
--- each tab: the words on its little screen, and what its light shows
-Funk.INFO = {
-    BINDS    = { "keys and poses" },
-    COPY     = { "copy a player",    function() return Copy.on end },
-    ARMS     = { "mix animations",   function() return Arms.mixOn end },
-    CUTTER   = { "cut an emote",     function() return cutterEnabled end },
-    CAM      = { "stage camera",     function() return FNFCamera.enabled end },
-    FLY      = { "sing in the air",  function() return Fly.enabled end },
-    FALL     = { "drop from the sky", function() return Fall.on end },
-    FX       = { "music and effects", function() return StatusState.playing or crtEnabled end },
-    RESULT   = { "win or lose" },
-    SHOW     = { "video and stage",  function() return Boss.active or silhouetteActive or Vid.current ~= nil end },
-    SETTINGS = { "step, tug and save", function() return rpModeEnabled or SPACING.enabled end },
-}
-
--- A bar leaning like the tabs' picture edges, inside something that clips.
-function Funk.slash(parent, x, w, col, z)
-    return Funk.make("Frame", parent, {
-        Name = "Slash", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, x, 0.5, 0),
-        Size = UDim2.new(0, w, 0, 150), Rotation = -18, BackgroundColor3 = col, BorderSizePixel = 0, ZIndex = z or 1,
-    })
-end
-
+-- The window itself: a rim in every colour that slowly turns, indigo lit
+-- purple from the top left, halftone dots, speed stripes, a graffiti tag
+-- and arrow stickers, all faint enough to read over.
 function Funk.dressMain(main)
     Funk.main = main
-    main.BackgroundColor3 = Color3.new(1, 1, 1)
-    Funk.rim = Funk.make("UIStroke", main, { Name = "FunkRim", Thickness = 3, Color = Color3.new(0, 0, 0),
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
-    Funk.bodyGrad = Funk.make("UIGradient", main, { Name = "FunkBody", Rotation = 35, Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0,    Color3.fromRGB(255, 255, 255)),
-        ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 252, 238)),
-        ColorSequenceKeypoint.new(0.75, Color3.fromRGB(255, 240, 226)),
-        ColorSequenceKeypoint.new(1,    Color3.fromRGB(255, 249, 214)),
+    main.BackgroundColor3 = Color3.new(1, 1, 1)   -- the gradient below carries the colour
+    local rim = Funk.make("UIStroke", main, { Name = "FunkRim", Thickness = 2.5, Color = Color3.new(1, 1, 1),
+        Transparency = 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+    Funk.rim = rim
+    Funk.rimGrad = Funk.make("UIGradient", rim, { Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0,    Funk.CYAN),
+        ColorSequenceKeypoint.new(0.25, Funk.PURPLE),
+        ColorSequenceKeypoint.new(0.5,  Funk.PINK),
+        ColorSequenceKeypoint.new(0.75, Funk.YELLOW),
+        ColorSequenceKeypoint.new(1,    Funk.CYAN),
+    }) })
+    Funk.bodyGrad = Funk.make("UIGradient", main, { Name = "FunkBody", Rotation = 115, Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0,    Color3.fromRGB(58, 24, 128)),
+        ColorSequenceKeypoint.new(0.45, Color3.fromRGB(24, 14, 70)),
+        ColorSequenceKeypoint.new(1,    Color3.fromRGB(10, 6, 34)),
     }) })
 
-    local pat = Funk.make("Frame", main, { Name = "FunkPattern", Size = UDim2.new(1, 0, 1, -Funk.BAR),
-        Position = UDim2.new(0, 0, 0, Funk.BAR), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 0 })
+    local pat = Funk.make("Frame", main, { Name = "FunkPattern", Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1, ZIndex = 0 })
     Funk.pattern = pat
-    Funk.words = {}
-    for i = 0, 2 do
-        local l = Funk.make("TextLabel", pat, {
-            Name = "Word", BackgroundTransparency = 1, Position = UDim2.new(0, -40, 0, -6 + i * 184),
-            Size = UDim2.new(0, 1500, 0, 190), Text = "", FontFace = Funk.BLOCK, TextSize = 190,
-            TextColor3 = (i % 2 == 0) and Color3.fromRGB(255, 238, 176) or Color3.fromRGB(255, 226, 214),
-            TextTransparency = 0.55, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 0,
+    Funk.halftone(pat, Vector2.new(1, 1), Vector2.new(13, 12), 14, 13, Funk.CYAN, 0.8)     -- bottom right
+    Funk.halftone(pat, Vector2.new(0, 0.42), Vector2.new(0, 6), 12, 13, Funk.PINK, 0.84)   -- left side
+    for i = 1, 5 do
+        Funk.make("Frame", pat, {
+            AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0, 900, 0, 10 + i * 5),
+            Position = UDim2.new(0.5, 0, 0, 250 + i * 50), Rotation = -24,
+            BackgroundColor3 = (i % 2 == 0) and Funk.PURPLE or Funk.CYAN,
+            BackgroundTransparency = 0.95, BorderSizePixel = 0, ZIndex = 0,
         })
-        Funk.words[i + 1] = l
     end
-    Funk.setWords("FUNKIN")
-    Funk.halftone(pat, Vector2.new(1, 0.5), Vector2.new(13, 7), 14, 14, Color3.new(1, 1, 1), 0.15)
+    Funk.make("TextLabel", pat, {
+        Name = "Tag", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1),
+        Size = UDim2.new(0, 320, 0, 96), Position = UDim2.new(0, -4, 1, 4), Rotation = -8,
+        Text = "FUNKIN'", FontFace = Funk.TAG, TextSize = 76,
+        TextColor3 = Funk.PINK, TextTransparency = 0.86, ZIndex = 0,
+    })
+    for _, s in ipairs({
+        { "◄", Funk.PINK,  0.86, 0.30, 62, -12 },
+        { "▼", Funk.CYAN,  0.10, 0.66, 48,   8 },
+        { "▲", Funk.GREEN, 0.90, 0.62, 52,  14 },
+        { "►", Funk.RED,   0.58, 0.95, 42,  -6 },
+        { "♪", Funk.YELLOW, 0.38, 0.45, 44, -10 },
+    }) do
+        Funk.make("TextLabel", pat, {
+            BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
+            Size = UDim2.new(0, 80, 0, 80), Position = UDim2.new(s[3], 0, s[4], 0), Rotation = s[6],
+            Text = s[1], FontFace = Funk.FONT, TextSize = s[5],
+            TextColor3 = s[2], TextTransparency = 0.86, ZIndex = 0,
+        })
+    end
     return pat
 end
 
--- the faint letters behind everything: the open tab's name, over and over
-function Funk.setWords(word)
-    for _, l in ipairs(Funk.words or {}) do l.Text = word .. "  " .. word .. "  " .. word end
-end
-
--- The microphone: a plain white silhouette, drawn upright and then tipped.
-function Funk.mic(parent)
-    local h = Funk.make("Frame", parent, { Name = "Mic", AnchorPoint = Vector2.new(0.5, 0.5),
-        Size = UDim2.new(0, 60, 0, 100), BackgroundTransparency = 1, Rotation = 28 })
-    local W = Color3.new(1, 1, 1)
-    local function piece(y, w, hh, r)
-        local f = Funk.make("Frame", h, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, y),
-            Size = UDim2.new(0, w, 0, hh), BackgroundColor3 = W, BorderSizePixel = 0 })
-        if r then Funk.make("UICorner", f, { CornerRadius = r }) end
-    end
-    piece(0, 38, 36, UDim.new(0.5, 0))          -- the ball
-    piece(38, 34, 7, UDim.new(0, 3))            -- its collar
-    piece(47, 26, 6, UDim.new(0, 2))
-    for i = 0, 9 do piece(53 + i * 4, 23 - i, 5) end      -- the handle, narrowing
-    piece(90, 12, 8, UDim.new(0, 4))            -- its end
-    return h
-end
-
--- The black strip and the corner it runs into.
-function Funk.dressTitle(bar, main)
-    local K = Color3.new(0, 0, 0)
+-- The title bar: the menu's yellow with diagonal stripes, a shine that
+-- sweeps across now and then, an ink edge, the four note colours as a
+-- logo, the title (it bumps to the beat) and a version sticker.
+function Funk.dressTitle(bar)
     Funk.titleBar = bar
-    bar.BackgroundColor3 = K
+    bar.BackgroundColor3 = Funk.MENU
     bar.BackgroundTransparency = 0
     Funk.done[bar] = true
-    Funk.titleText = Funk.make("TextLabel", bar, {
-        Name = "Title", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0),
-        Size = UDim2.new(0, 150, 0, 20), BackgroundTransparency = 1, Text = "FNF INJECTOR",
-        TextColor3 = Color3.new(1, 1, 1), FontFace = Funk.PIXEL, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
-    })
-    Funk.make("TextLabel", bar, {
-        Name = "Version", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 168, 0.5, 0),
-        Size = UDim2.new(0, 60, 0, 20), BackgroundTransparency = 1, Text = "v" .. INJECTOR_VERSION,
-        TextColor3 = Funk.CAPS.LIGHT_ON, FontFace = Funk.PIXEL, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Left,
-    })
-
-    -- the corner: most of it hangs off the window, so only its rounded
-    -- bottom left shows. It shrinks out of the way of an open page.
-    local corner = Funk.make("TextButton", main, {
-        Name = "Corner", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(1, -152, 0, 138),
-        Size = UDim2.new(0, 260, 0, 260), BackgroundColor3 = K, BorderSizePixel = 0, AutoButtonColor = false,
-        Text = "", ZIndex = 8,
-    })
-    Funk.make("UICorner", corner, { CornerRadius = UDim.new(0, 70) })
-    Funk.corner = corner
-    local holder = Funk.make("Frame", corner, { Name = "MicSpot", AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0, 84, 1, -66), Size = UDim2.new(0, 10, 0, 10), BackgroundTransparency = 1 })
-    Funk.micSpot = holder
-    local mic = Funk.mic(holder)
-    mic.Position = UDim2.new(0.5, 0, 0.5, 0)
-    Funk.titleScale = Funk.make("UIScale", mic, {})
-    -- the two inside curves where the paper meets the black
-    for i, at in ipairs({ UDim2.new(0, -15, 1, -108), UDim2.new(0, 137, 1, 0) }) do
-        local sq = Funk.make("Frame", corner, { Name = "Curve" .. i, Position = at, Size = UDim2.new(0, 16, 0, 16),
-            BackgroundColor3 = K, BorderSizePixel = 0, ClipsDescendants = true })
-        local paper = Funk.make("Frame", sq, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 0, 1, 0),
-            Size = UDim2.new(0, 32, 0, 32), BackgroundColor3 = Color3.fromRGB(255, 248, 236), BorderSizePixel = 0 })
-        Funk.make("UICorner", paper, { CornerRadius = UDim.new(0.5, 0) })
-        Funk.curves = Funk.curves or {}
-        Funk.curves[i] = { sq = sq, paper = paper }
+    Funk.make("UICorner", bar, { CornerRadius = UDim.new(0, 6) })
+    local clip = Funk.make("Frame", bar, { Name = "Stripes", Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 0 })
+    Funk.stripes = clip
+    for i = 0, 15 do
+        Funk.make("Frame", clip, {
+            AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0, 12, 0, 90),
+            Position = UDim2.new(0, i * 34, 0.5, 0), Rotation = 30,
+            BackgroundColor3 = Color3.fromRGB(255, 186, 40), BackgroundTransparency = 0.55,
+            BorderSizePixel = 0, ZIndex = 0,
+        })
     end
-    return corner
+    local sheen = Funk.make("Frame", clip, {
+        Name = "Sheen", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0, 46, 0, 90),
+        Position = UDim2.new(0, -80, 0.5, 0), Rotation = 30, Visible = false,
+        BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.35, BorderSizePixel = 0, ZIndex = 0,
+    })
+    Funk.make("UIGradient", sheen, { Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.2), NumberSequenceKeypoint.new(1, 1),
+    }) })
+    Funk.sheen = sheen
+    Funk.make("Frame", bar, { Name = "Ink", Size = UDim2.new(1, 0, 0, 3), Position = UDim2.new(0, 0, 1, -3),
+        BackgroundColor3 = Funk.INK, BorderSizePixel = 0 })
+
+    local logo = Funk.make("Frame", bar, { Name = "Logo", Size = UDim2.new(0, 13, 0, 13),
+        Position = UDim2.new(0, 12, 0.5, -8), BackgroundTransparency = 1 })
+    for i, col in ipairs({ Funk.PINK, Funk.CYAN, Funk.GREEN, Funk.RED }) do
+        local q = Funk.make("Frame", logo, { Size = UDim2.new(0, 6, 0, 6),
+            Position = UDim2.new(0, ((i - 1) % 2) * 7, 0, math.floor((i - 1) / 2) * 7),
+            BackgroundColor3 = col, BorderSizePixel = 0 })
+        Funk.make("UIStroke", q, { Color = Funk.INK, Thickness = 1, Transparency = 0.2 })
+    end
+
+    local title = Funk.make("TextLabel", bar, {
+        Name = "Title", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 32, 0.5, -1),
+        Size = UDim2.new(0, 176, 0, 26), BackgroundTransparency = 1, RichText = true,
+        Text = '<font color="#7a2cf0">FNF</font> ANIM INJECTOR', TextColor3 = Funk.INK,
+        FontFace = Funk.FONT, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left,
+    })
+    Funk.titleText = title
+    Funk.titleScale = Funk.make("UIScale", title, {})
+    local ver = Funk.make("TextLabel", bar, {
+        Name = "Version", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 214, 0.5, -1),
+        Size = UDim2.new(0, 48, 0, 18), Rotation = -6, BackgroundColor3 = Funk.INK,
+        Text = "v" .. INJECTOR_VERSION, TextColor3 = Funk.CYAN, FontFace = Funk.FONT, TextSize = 12,
+    })
+    Funk.make("UICorner", ver, { CornerRadius = UDim.new(0, 2) })
+    return title
+end
+
+-- A thin line in every colour, across the window at y.
+function Funk.rule(main, y)
+    local l = Funk.make("Frame", main, { Name = "FunkRule", Size = UDim2.new(1, 0, 0, 2),
+        Position = UDim2.new(0, 0, 0, y), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 3 })
+    Funk.make("UIGradient", l, { Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0,   Funk.CYAN),
+        ColorSequenceKeypoint.new(0.5, Funk.PURPLE),
+        ColorSequenceKeypoint.new(1,   Funk.PINK),
+    }) })
+    return l
 end
 
 -- ---------- tabs ----------
@@ -13729,282 +13718,61 @@ function Funk.tabLabel(name)
     return (string.gsub(name, "^[^%w]+", ""))   -- "💨 FALL" -> "FALL"
 end
 
--- One retro tab: a long capsule coming in from the left edge, with a little
--- screen, its name, a leaning picture, a light and a star.
-function Funk.dressTab(tb, i, name)
-    local P = Funk.CAPS
-    local label = Funk.tabLabel(name)
-    local info = Funk.INFO[label] or { "" }
+function Funk.dressTab(tb, i)
     local col = Funk.TAB_COLORS[(i - 1) % #Funk.TAB_COLORS + 1]
     Funk.done[tb] = true
-    tb.BackgroundTransparency = 1
-    tb.Text = ""
-    Funk.make("UICorner", tb, { CornerRadius = UDim.new(0.5, 0) })
-    local st = { i = i, col = col, label = label, isOn = info[2], active = false, hover = false, dx = -60 }
-
-    local shadow = Funk.make("Frame", tb, { Name = "Under", Size = UDim2.new(1, 0, 1, 0), Position = UDim2.new(0, 0, 0, 5),
-        BackgroundColor3 = P.STEEL_LO, BorderSizePixel = 0 })
-    Funk.make("UICorner", shadow, { CornerRadius = UDim.new(0.5, 0) })
-    st.body = Funk.make("Frame", tb, { Name = "Body", Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = P.BODY, BorderSizePixel = 0 })
-    Funk.make("UICorner", st.body, { CornerRadius = UDim.new(0.5, 0) })
-    Funk.make("UIStroke", st.body, { Color = P.STEEL, Thickness = 3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
-    Funk.make("UIGradient", st.body, { Rotation = 90, Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
-        ColorSequenceKeypoint.new(0.55, Color3.new(1, 1, 1)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 226, 208)),
-    }) })
-
-    -- the top row: the steel end with its dashes, then the screen
-    local top = Funk.make("Frame", tb, { Name = "Top", Position = UDim2.new(0, 0, 0, 5), Size = UDim2.new(0, 372, 0, 30),
-        BackgroundColor3 = P.LED, BorderSizePixel = 0, ClipsDescendants = true })
-    Funk.make("UIGradient", top, { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(170, 170, 255)) })
-    Funk.slash(top, 125, 8, P.STEEL)
-    st.side = Funk.slash(top, 17, 200, P.SIDE)
-    for d = 0, 4 do
-        Funk.make("Frame", top, { Position = UDim2.new(0, 46 + d * 12, 0, 11), Size = UDim2.new(0, 9, 0, 9),
-            BackgroundColor3 = P.STEEL, BorderSizePixel = 0, ZIndex = 2 })
-    end
-    st.led = Funk.make("TextLabel", top, { Position = UDim2.new(0, 138, 0, 0), Size = UDim2.new(0, 186, 1, 0),
-        BackgroundTransparency = 1, Text = info[1], TextColor3 = P.LED_TXT, FontFace = Funk.PIXEL, TextSize = 9,
-        TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2 })
-    Funk.make("Frame", tb, { Position = UDim2.new(0, 0, 0, 35), Size = UDim2.new(0, 372, 0, 3),
-        BackgroundColor3 = P.STEEL, BorderSizePixel = 0 })
-
-    -- the bottom row: a pill, an arrow and the name
-    st.pill = Funk.make("Frame", tb, { Position = UDim2.new(0, -20, 0, 46), Size = UDim2.new(0, 124, 0, 20),
-        BackgroundColor3 = P.SIDE, BorderSizePixel = 0 })
-    Funk.make("UICorner", st.pill, { CornerRadius = UDim.new(0.5, 0) })
-    Funk.make("UIStroke", st.pill, { Color = P.STEEL, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
-    st.arrow = Funk.make("TextLabel", tb, { Position = UDim2.new(0, 110, 0, 41), Size = UDim2.new(0, 24, 0, 30),
-        BackgroundTransparency = 1, Text = "►", TextColor3 = P.STEEL, FontFace = Funk.FONT, TextSize = 22 })
-    st.name = Funk.make("TextLabel", tb, { Position = UDim2.new(0, 138, 0, 41), Size = UDim2.new(0, 190, 0, 30),
-        BackgroundTransparency = 1, Text = label, TextColor3 = Color3.new(1, 1, 1), FontFace = Funk.PIXEL, TextSize = 19,
-        TextXAlignment = Enum.TextXAlignment.Left })
-    Funk.make("UIStroke", st.name, { Color = P.OUT, Thickness = 2.5 })
-
-    -- the leaning picture
-    local clip = Funk.make("Frame", tb, { Name = "Pic", Position = UDim2.new(0, 300, 0, 2), Size = UDim2.new(0, 130, 1, -4),
-        BackgroundTransparency = 1, ClipsDescendants = true })
-    Funk.slash(clip, 66, 84, P.STEEL)
-    st.pic = Funk.slash(clip, 66, 76, col)
-    Funk.make("UIGradient", st.pic, { Rotation = 90, Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(150, 140, 200)) })
-    local icon = Funk.make("TextLabel", clip, { Name = "Icon", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 66, 0.5, 0),
-        Size = UDim2.new(0, 60, 0, 60), BackgroundTransparency = 1, Text = string.match(name, "^[^%w%s]+") or "♪",
-        TextColor3 = Color3.new(1, 1, 1), FontFace = Funk.FONT, TextSize = 38, ZIndex = 3 })
-    Funk.make("UIStroke", icon, { Color = Funk.INK, Thickness = 2 })
-    st.scale = Funk.make("UIScale", icon, {})
-
-    -- the light and the star
-    st.light = Funk.make("Frame", tb, { Name = "Light", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 436, 0, 25),
-        Size = UDim2.new(0, 22, 0, 22), BackgroundColor3 = P.LIGHT, BorderSizePixel = 0 })
-    Funk.make("UICorner", st.light, { CornerRadius = UDim.new(0.5, 0) })
-    st.ring = Funk.make("UIStroke", st.light, { Color = Color3.fromRGB(96, 96, 80), Thickness = 2.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
-    st.star = Funk.make("TextLabel", tb, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 440, 0, 54),
-        Size = UDim2.new(0, 26, 0, 26), BackgroundTransparency = 1, Text = "★", TextColor3 = P.STAR, FontFace = Funk.FONT, TextSize = 20 })
-
+    tb.FontFace = Funk.FONT
+    tb.TextSize = 13
+    tb.TextStrokeColor3 = Funk.INK
+    Funk.make("UICorner", tb, { CornerRadius = UDim.new(0, 3) })
+    Funk.make("UIGradient", tb, { Rotation = 90,
+        Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(205, 200, 230)) })
+    -- the rim sits on a child, so the tour's pulse ring can still go on the tab
+    local holder = Funk.make("Frame", tb, { Name = "Edge", Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1 })
+    Funk.make("UICorner", holder, { CornerRadius = UDim.new(0, 3) })
+    local edge = Funk.make("UIStroke", holder, { ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        Color = col, Thickness = 1.2, Transparency = 0.55 })
+    local st = { col = col, edge = edge, scale = Funk.make("UIScale", tb, {}), active = false, hover = false }
     Funk.tabs[tb] = st
     tb.MouseEnter:Connect(function() st.hover = true; Funk.paintTab(tb, st.active) end)
     tb.MouseLeave:Connect(function() st.hover = false; Funk.paintTab(tb, st.active) end)
-    return st
+    tb.MouseButton1Down:Connect(function() Funk.ripple(tb) end)
 end
 
--- The open tab is bright and its picture bumps to the beat; the rest are
--- dull until you point at them.
+-- The tab you're on lights up in its colour with ink letters and bumps
+-- to the beat; the rest sit dark with their colour on the rim.
 function Funk.paintTab(tb, active, instant)
     local st = Funk.tabs[tb]
     if not st then return end
-    local P = Funk.CAPS
     st.active = active
+    local bg, bgT, txt, txtS, edgeC, edgeT, edgeW
     if active then
+        bg, bgT, txt, txtS = st.col, 0, Funk.INK, 1
+        edgeC, edgeT, edgeW = Color3.new(1, 1, 1), 0, 2
         Funk.activeScale = st.scale
     else
         if Funk.activeScale == st.scale then Funk.activeScale = nil end
         st.scale.Scale = 1
-    end
-    local k = active and 1 or (st.hover and 0.5 or 0)
-    local body, side = P.BODY:Lerp(P.BODY_ON, k), P.SIDE:Lerp(P.SIDE_ON, k)
-    if Funk.mono then
-        body = Color3.fromRGB(120, 120, 120):Lerp(Color3.fromRGB(235, 235, 235), k)
-        side = Color3.fromRGB(80, 80, 80):Lerp(Color3.fromRGB(200, 200, 200), k)
-    end
-    local ti = TweenInfo.new(instant and 0 or 0.18, Enum.EasingStyle.Quad)
-    TweenService:Create(st.body, ti, { BackgroundColor3 = body }):Play()
-    TweenService:Create(st.side, ti, { BackgroundColor3 = side }):Play()
-    TweenService:Create(st.pill, ti, { BackgroundColor3 = side }):Play()
-    st.led.TextColor3 = active and Color3.new(1, 1, 1) or P.LED_TXT
-    st.star.TextColor3 = active and P.STAR_ON or P.STAR
-    Funk.lightTab(st)
-end
-
--- The light: on while something in that tab is running (or it's open).
-function Funk.lightTab(st)
-    local P = Funk.CAPS
-    local ok, on = pcall(st.isOn or function() return false end)
-    on = (ok and on) and true or false
-    local lit = on or st.active
-    if st.lit == lit then return end
-    st.lit = lit
-    st.light.BackgroundColor3 = lit and P.LIGHT_ON or P.LIGHT
-    st.ring.Color = lit and Color3.fromRGB(252, 255, 150) or Color3.fromRGB(96, 96, 80)
-end
-
--- The tabs sit on a curve: the one in the middle comes furthest out, and
--- the open one a bit further still.
-function Funk.curveTabs(dt)
-    local list = Funk.list
-    if not list or not list.Parent then return end
-    local h = list.AbsoluteSize.Y
-    if h < 2 then return end
-    local mid = list.AbsolutePosition.Y + h / 2
-    local k = 1 - math.exp(-dt * 14)
-    for tb, st in pairs(Funk.tabs) do
-        if tb.Parent == list then
-            local n = math.clamp((tb.AbsolutePosition.Y + tb.AbsoluteSize.Y / 2 - mid) / (h / 2), -1.4, 1.4)
-            local want = -6 - 46 * n * n + (st.active and 18 or (st.hover and 8 or 0))
-            local dx = st.dx + (want - st.dx) * k
-            if math.abs(dx - st.dx) > 0.05 then
-                st.dx = dx
-                tb.Position = UDim2.new(0, dx - 48, 0, st.y)
-            end
+        if st.hover then
+            bg, bgT, txt, txtS = Funk.NAVY_HI, 0.05, Color3.new(1, 1, 1), 0.6
+            edgeC, edgeT, edgeW = st.col, 0, 1.5
+        else
+            bg, bgT, txt, txtS = Funk.NAVY_LO:Lerp(Funk.NAVY_HI, 0.35), 0.15, Color3.fromRGB(190, 184, 240), 1
+            edgeC, edgeT, edgeW = st.col, 0.55, 1.2
         end
     end
-end
-
--- bring a tab to the middle of the list
-function Funk.centerTab(tb)
-    local list = Funk.list
-    if not list or not tb then return end
-    local off = (tb.AbsolutePosition.Y + tb.AbsoluteSize.Y / 2) - (list.AbsolutePosition.Y + list.AbsoluteSize.Y / 2)
-    local y = math.clamp(list.CanvasPosition.Y + off, 0, math.max(list.AbsoluteCanvasSize.Y - list.AbsoluteSize.Y, 0))
-    TweenService:Create(list, TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-        { CanvasPosition = Vector2.new(0, y) }):Play()
-end
-
--- ---------- your character ----------
--- A copy of you on the right. Every part sits where your real one sits, so
--- it stands, poses and shakes exactly like you. Only drawn while it shows.
-function Funk.makeHero(main)
-    local vp = Funk.make("ViewportFrame", main, {
-        Name = "Hero", Position = UDim2.new(0, Funk.LIST_W, 0, Funk.BAR), Size = UDim2.new(1, -Funk.LIST_W, 1, -Funk.BAR),
-        BackgroundTransparency = 1, Ambient = Color3.fromRGB(178, 172, 190), LightColor = Color3.fromRGB(255, 248, 235),
-        LightDirection = Vector3.new(-0.6, -0.8, 1), ZIndex = 2,
-    })
-    local cam = Instance.new("Camera")
-    cam.FieldOfView = 30
-    cam.Parent = vp
-    vp.CurrentCamera = cam
-    Funk.hero = { vp = vp, cam = cam, turn = 0, checkT = -10 }
-    table.insert(Funk.noSkin, vp)
-end
-
-function Funk.stepHero(dt, beat)
-    local h = Funk.hero
-    if not h or not h.vp.Parent or not h.vp.Visible then return end
-    local now = os.clock()
-    if now - h.checkT > 0.5 then
-        h.checkT = now
-        local e = h.copy
-        if e and (e.char ~= character or not e.char.Parent or Vid.partCount(e.char) ~= e.count or #e.map == 0) then
-            Vid.stageDrop(e)
-            h.copy = nil
-        end
-        if not h.copy and character and character.Parent then
-            h.copy = Vid.stageClone(character, h.vp)
-            local head = character:FindFirstChild("Head")
-            local root = character:FindFirstChild("HumanoidRootPart")
-            h.head = (head and root) and math.clamp(root.CFrame:PointToObjectSpace(head.Position).Y, 0.8, 5) or 1.5
-        end
-        if h.copy then
-            for _, pair in ipairs(h.copy.map) do
-                if pair[1].Parent then pair[2].Transparency = pair[1].Transparency end
-            end
-        end
+    tb.TextStrokeTransparency = txtS
+    if instant then
+        tb.BackgroundColor3, tb.BackgroundTransparency, tb.TextColor3 = bg, bgT, txt
+        st.edge.Color, st.edge.Transparency, st.edge.Thickness = edgeC, edgeT, edgeW
+    else
+        local ti = TweenInfo.new(0.18, Enum.EasingStyle.Quad)
+        TweenService:Create(tb, ti, { BackgroundColor3 = bg, BackgroundTransparency = bgT, TextColor3 = txt }):Play()
+        TweenService:Create(st.edge, ti, { Color = edgeC, Transparency = edgeT, Thickness = edgeW }):Play()
     end
-    local e = h.copy
-    local root = e and e.char:FindFirstChild("HumanoidRootPart")
-    if not root then return end
-    local inv = root.CFrame:Inverse()
-    for _, pair in ipairs(e.map) do
-        if pair[1].Parent then pair[2].CFrame = inv * pair[1].CFrame end
-    end
-    -- from a little to the side, turned toward the tabs, nodding to the beat
-    local s = h.head / 1.5
-    local focus = Vector3.new(0, (0.62 + 0.04 * beat) * s, 0)
-    local a = math.rad(-18 + 4 * math.sin(now * 0.7))
-    local dist = (8.6 - 0.12 * beat) * s
-    h.cam.CFrame = CFrame.lookAt(focus + Vector3.new(math.sin(a) * dist, 0.5 * s, -math.cos(a) * dist), focus)
 end
 
 -- ---------- pages ----------
--- The frame every page sits in: a dark screen in a steel rim, with a bar
--- on top that takes you back.
-function Funk.makeSheet(main)
-    local P = Funk.CAPS
-    local sheet = Funk.make("Frame", main, {
-        Name = "Sheet", Position = UDim2.new(0, Funk.W + 20, 0, Funk.BAR + 6), Size = UDim2.new(0, Funk.PAGE_W, 1, -Funk.BAR - 14),
-        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 4, Visible = false, Active = true,
-    })
-    Funk.make("UICorner", sheet, { CornerRadius = UDim.new(0, 12) })
-    Funk.make("UIStroke", sheet, { Color = P.STEEL, Thickness = 3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
-    Funk.sheetGrad = Funk.make("UIGradient", sheet, { Rotation = 115, Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0,    Color3.fromRGB(44, 34, 110)),
-        ColorSequenceKeypoint.new(0.45, Color3.fromRGB(20, 16, 64)),
-        ColorSequenceKeypoint.new(1,    Color3.fromRGB(8, 8, 32)),
-    }) })
-    local back = Funk.make("TextButton", sheet, { Name = "Back", Position = UDim2.new(0, 8, 0, 7), Size = UDim2.new(0, 86, 0, 28),
-        BackgroundColor3 = P.SIDE_ON, BorderSizePixel = 0, AutoButtonColor = true, Text = "◄ BACK", TextColor3 = P.STEEL_LO,
-        FontFace = Funk.PIXEL, TextSize = 9 })
-    Funk.make("UICorner", back, { CornerRadius = UDim.new(0.5, 0) })
-    Funk.make("UIStroke", back, { Color = P.STEEL, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
-    Funk.sheetName = Funk.make("TextLabel", sheet, { Name = "Name", Position = UDim2.new(0, 108, 0, 7), Size = UDim2.new(0, 220, 0, 28),
-        BackgroundTransparency = 1, Text = "", TextColor3 = Color3.new(1, 1, 1), FontFace = Funk.PIXEL, TextSize = 18,
-        TextXAlignment = Enum.TextXAlignment.Left })
-    Funk.make("UIStroke", Funk.sheetName, { Color = P.OUT, Thickness = 2.5 })
-    Funk.make("Frame", sheet, { Position = UDim2.new(0, 0, 0, 41), Size = UDim2.new(1, 0, 0, 3), BackgroundColor3 = P.STEEL, BorderSizePixel = 0 })
-    Funk.sheet = sheet
-    local area = Instance.new("Frame")
-    area.Name = "Pages"
-    area.Position = UDim2.new(0, 12, 0, 46)
-    area.Size = UDim2.new(1, -24, 1, -54)
-    area.BackgroundTransparency = 1
-    area.ZIndex = 2
-    area.ClipsDescendants = true          -- a page sliding in stays inside
-    area.Parent = sheet
-    return area, back
-end
-
--- slide the page in over the character, or away again
-function Funk.openSheet(open, name)
-    local sheet, hero = Funk.sheet, Funk.hero
-    if not sheet then return end
-    if open then Funk.sheetName.Text = name end
-    Funk.setWords(open and name or "FUNKIN")
-    if Funk.sheetOpen == open then return end
-    Funk.sheetOpen = open
-    local ti = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-    if open then sheet.Visible = true end
-    if not open and hero then hero.vp.Visible = true; hero.checkT = -10 end
-    TweenService:Create(sheet, ti, { Position = UDim2.new(0, open and (Funk.W - Funk.PAGE_W - 8) or (Funk.W + 20), 0, Funk.BAR + 6) }):Play()
-    if hero then
-        TweenService:Create(hero.vp, ti, { Position = UDim2.new(0, Funk.LIST_W + (open and 260 or 0), 0, Funk.BAR) }):Play()
-    end
-    if Funk.corner then
-        -- out of the page's way: just a small mic on the page's own bar
-        TweenService:Create(Funk.corner, ti, { Position = UDim2.new(1, open and -84 or -152, 0, open and 76 or 138) }):Play()
-        TweenService:Create(Funk.micSpot, ti, { Position = open and UDim2.new(0, 46, 1, -34) or UDim2.new(0, 84, 1, -66) }):Play()
-        Funk.micSize = open and 0.5 or 1
-        for _, c in ipairs(Funk.curves or {}) do c.sq.Visible = not open end
-    end
-    task.delay(0.34, function()
-        if Funk.sheetOpen ~= open or not sheet.Parent then return end
-        if open then
-            if hero then hero.vp.Visible = false end
-        else
-            sheet.Visible = false
-        end
-    end)
-end
-
 -- A page slides in from the right while a light sweeps across.
 function Funk.enterPage(page)
     local ti = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
@@ -14140,11 +13908,11 @@ function Funk.panel(holder, y, h, col, n)
 end
 
 -- ---------- motion ----------
--- One loop: the microphone and the open tab's picture bump to the idle
--- BPM, the tabs ride their curve, your character moves, texts get fitted.
+-- One loop: the rim turns, the title and the tab you're on bump to the
+-- idle BPM, the title's shine sweeps by, and texts get fitted.
 function Funk.startLoop()
     if Funk.loop then Funk.loop:Disconnect(); Funk.loop = nil end
-    local lastUnpark, lastLight = 0, 0
+    local lastUnpark = 0
     Funk.loop = F.own(RunService.Heartbeat:Connect(function(dt)
         local main = Funk.main
         if not main or not main.Parent then return end
@@ -14153,47 +13921,40 @@ function Funk.startLoop()
         local t = Funk.t + dt
         Funk.t = t
         if t - lastUnpark > 0.5 then lastUnpark = t; Funk.unpark() end
-        if not guiVisible then return end
+        if Funk.rimGrad and not Funk.mono then Funk.rimGrad.Rotation = (t * 30) % 360 end
         local bpm = math.clamp(tonumber(idleBPM) or 100, 40, 260)
         local k = (1 - (os.clock() * bpm / 60) % 1) ^ 4
-        if Funk.titleScale then Funk.titleScale.Scale = (Funk.micSize or 1) * (1 + 0.07 * k) end
-        if Funk.activeScale then Funk.activeScale.Scale = 1 + 0.12 * k end
-        Funk.curveTabs(dt)
-        pcall(Funk.stepHero, dt, k)
-        if t - lastLight > 0.25 then
-            lastLight = t
-            for tb, st in pairs(Funk.tabs) do
-                if tb.Parent then Funk.lightTab(st) end
+        if Funk.titleScale then Funk.titleScale.Scale = 1 + 0.05 * k end
+        if Funk.activeScale then Funk.activeScale.Scale = 1 + 0.04 * k end
+        local sh = Funk.sheen
+        if sh and sh.Parent then
+            local p = (t % 4.5) / 1.1
+            if p <= 1 and not Funk.mono then
+                sh.Visible = true
+                sh.Position = UDim2.new(p, -80 + p * 160, 0.5, 0)
+            elseif sh.Visible then
+                sh.Visible = false
             end
-        end
-        -- the faint letters drift by
-        for i, l in ipairs(Funk.words or {}) do
-            local x = ((t * 12 + i * 90) % 240)
-            l.Position = UDim2.new(0, (i % 2 == 0) and (x - 280) or (-40 - x), 0, -6 + (i - 1) * 184)
         end
     end))
 end
 
--- Mono: black paper and grey tabs. Every other theme keeps the full look
--- and only changes the accent.
+-- Mono: hard black with white edges, no pattern. Every other theme keeps
+-- the full look and only changes the accent.
 function Funk.applyTheme(name)
     local mono = (name == "Mono")
     Funk.mono = mono
     local main = Funk.main
     if not main or not main.Parent then return end
-    local K, W = Color3.new(0, 0, 0), Color3.new(1, 1, 1)
-    main.BackgroundColor3 = mono and Color3.fromRGB(20, 20, 20) or W
+    main.BackgroundColor3 = mono and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
     if Funk.bodyGrad then Funk.bodyGrad.Enabled = not mono end
     if Funk.pattern then Funk.pattern.Visible = not mono end
-    if Funk.sheet and Funk.sheet.Parent then
-        Funk.sheet.BackgroundColor3 = mono and K or W
-        Funk.sheetGrad.Enabled = not mono
-    end
-    for _, c in ipairs(Funk.curves or {}) do
-        c.paper.BackgroundColor3 = mono and Color3.fromRGB(20, 20, 20) or Color3.fromRGB(255, 248, 236)
-    end
-    for tb, st in pairs(Funk.tabs) do
-        if tb.Parent then Funk.paintTab(tb, st.active, true) end
+    if Funk.rimGrad then Funk.rimGrad.Enabled = not mono end
+    if Funk.rim then Funk.rim.Thickness = mono and 1.6 or 2.5 end
+    if Funk.titleBar and Funk.titleBar.Parent then
+        Funk.titleBar.BackgroundColor3 = mono and Color3.new(0, 0, 0) or Funk.MENU
+        if Funk.stripes then Funk.stripes.Visible = not mono end
+        if Funk.titleText then Funk.titleText.TextColor3 = mono and Color3.new(1, 1, 1) or Funk.INK end
     end
     for page in pairs(Funk.backs) do
         Funk.sig[page] = nil
@@ -15299,7 +15060,8 @@ end
 --  Sing and you step up toward your opponent like stepping up on
 --  a stage: you stop a quarter of the way short of the middle, so
 --  with both of you up there's half the distance left between
---  you. Go quiet and you step back to where you stood.
+--  you. Go quiet and you step back to where you stood. Once they've
+--  stopped, your next note sends them back straight away.
 --    * Your step really moves you (walking pace up to 40 studs a
 --      second, stops at walls, at ledges and at the minimum gap).
 --    * Their step, the little hop and the shake are only drawn on
@@ -15327,6 +15089,7 @@ SPACING = {
     stepTime    = 0.35,   -- how long the step up takes
     returnDelay = 3,      -- seconds of silence before you step back
     returnTime  = 0.9,    -- how long stepping back takes
+    theyStop    = 0.6,    -- seconds without a note from them that count as them having stopped
     minGap      = 3,      -- never get closer than this to each other
     stepEase    = "SineOut",
     returnEase  = "SineInOut",
@@ -15480,6 +15243,11 @@ function SpacingSystem:OnSingStart(who)
     if not SPACING.enabled or not self.B then return end
     local rig, other = self:_rigs(who)
     if not rig or not rig.root or not other.root then return end
+    -- they've stopped and now you're singing: they step back straight away
+    local b = self.B
+    if rig == self.A and b.axis and not b.returning and os.clock() - b.lastNote > SPACING.theyStop then
+        self:_goHome(b)
+    end
     if rig == self.B and not SPACING.showThem then return end
     if rig == self.A and self:_busy() then return end
 
@@ -15662,11 +15430,11 @@ function F.buildSpacingUI(page, startY)
 
     F.makeDivider(page, y, BLUE)
     F.makeLabel(page, "🎤 STAGE STEP", UDim2.new(0,8,0,y+6), UDim2.new(1,-16,0,22), PINK, Enum.TextXAlignment.Left, 12)
-    local help = F.makeLabel(page, "Sing and you step up toward them, stopping short of the middle. Same for your opponent. Go quiet and you step back; walk and you stay where you are. Your step is real. Theirs, the hop and the shake are only on your screen.",
-        UDim2.new(0,8,0,y+30), UDim2.new(1,-16,0,44), GREY, Enum.TextXAlignment.Left, 9)
+    local help = F.makeLabel(page, "Sing and you step up toward them, stopping short of the middle. Same for your opponent. Go quiet and you step back, and they step back as soon as you sing after they've stopped. Walk and you stay put. Your step is real. Theirs, the hop and the shake are only on your screen.",
+        UDim2.new(0,8,0,y+30), UDim2.new(1,-16,0,56), GREY, Enum.TextXAlignment.Left, 9)
     help.TextWrapped = true
     help.TextYAlignment = Enum.TextYAlignment.Top
-    y = y + 80
+    y = y + 92
 
     local function toggle(x, atY, name, get, set)
         local b = F.makeBtn(page, "", UDim2.new(0,x,0,atY), UDim2.new(0,190,0,28), OFF, nil, 10)
@@ -15742,6 +15510,7 @@ function F.buildSpacingUI(page, startY)
         { key = "stepTime",    label = "STEP TIME (s)",           min = 0.05, max = 2,   fmt = "%.2f" },
         { key = "returnDelay", label = "STEP BACK AFTER (s)",     min = 0.5,  max = 10,  fmt = "%.2f" },
         { key = "returnTime",  label = "STEP BACK TIME (s)",      min = 0.1,  max = 3,   fmt = "%.2f" },
+        { key = "theyStop",    label = "THEY'VE STOPPED AFTER (s)", min = 0.2, max = 3,  fmt = "%.2f" },
         { key = "minGap",      label = "MINIMUM GAP (studs)",     min = 0,    max = 10,  fmt = "%.2f" },
         { key = "shakeAt",     label = "SHAKE AT (notes/s, both)", min = 1,   max = 8,   fmt = "%.1f" },
         { key = "shakeAmt",    label = "SHAKE SIZE (studs)",      min = 0.02, max = 0.5, fmt = "%.2f" },
@@ -21012,16 +20781,15 @@ function F.buildGUI()
     notifyLayout.Padding = UDim.new(0, 6)
     notifyLayout.Parent = notifyContainer
 
-    local MAIN_W, MAIN_H, BAR = Funk.W, Funk.H, Funk.BAR
-    notifyContainer.ZIndex = F.silZ(60)      -- toasts over the menu, not under it
+    local MAIN_W, MAIN_H = 440, 620
     local main = Instance.new("Frame")
     main.Name = "Main"; main.Size = UDim2.new(0,MAIN_W,0,MAIN_H)
-    main.Position = UDim2.new(0,40,0,40)
+    main.Position = UDim2.new(0,60,0,60)
+    main.BackgroundTransparency = 0.02
     main.BorderSizePixel = 0; main.Active = true; main.Draggable = true
     main.ClipsDescendants = true
-    main.Parent = sg; F.uiCorner(main, UDim.new(0,2))
-    Funk.curves, Funk.sheetOpen, Funk.micSize, Funk.activeScale = nil, false, 1, nil
-    -- cream paper with big faint letters (FUNKIN' SKIN)
+    main.Parent = sg; F.uiCorner(main, UDim.new(0,6))
+    -- rim in every colour, indigo body, halftone, stripes, graffiti (FUNKIN' SKIN)
     local pattern = Funk.dressMain(main)
 
     notesLayer = Instance.new("Frame")
@@ -21052,20 +20820,21 @@ function F.buildGUI()
         line.Parent = scanlineHolder
     end
 
-    -- the black strip, and the corner with the microphone in it
+    -- the menu's yellow bar: stripes, shine, note-colour logo, the title
+    -- bumping to the beat and a version sticker
     local titleBar = Instance.new("Frame")
-    titleBar.Size = UDim2.new(1,0,0,BAR)
-    titleBar.BorderSizePixel = 0; titleBar.ZIndex = 7; titleBar.Parent = main
-    local corner = Funk.dressTitle(titleBar, main)
-    corner.MouseButton1Click:Connect(function() F.selectTab(nil) end)
+    titleBar.Size = UDim2.new(1,0,0,40)
+    titleBar.BorderSizePixel = 0; titleBar.ZIndex = 3; titleBar.Parent = main
+    Funk.dressTitle(titleBar)
+    Funk.rule(main, 40)
 
     local toggleBtn = F.makeBtn(titleBar, "HIDE",
-        UDim2.new(0,236,0,4), UDim2.new(0,58,0,22), Color3.fromRGB(34,31,46), nil, 10)
+        UDim2.new(1,-70,0,8), UDim2.new(0,58,0,24), Color3.fromRGB(34,31,46), nil, 10)
 
     -- UNLOAD: removes the script and puts the game back. Two clicks, so a
     -- stray one while dragging the panel can't end your session.
     local unloadBtn = F.makeBtn(titleBar, "UNLOAD",
-        UDim2.new(0,300,0,4), UDim2.new(0,62,0,22), Color3.fromRGB(34,31,46), nil, 10)
+        UDim2.new(1,-138,0,8), UDim2.new(0,62,0,24), Color3.fromRGB(34,31,46), nil, 10)
     local unloadArmed = -math.huge
     unloadBtn.MouseButton1Click:Connect(function()
         if os.clock() - unloadArmed < 3 then
@@ -21083,18 +20852,28 @@ function F.buildGUI()
         end)
     end)
 
-    -- your character on the right, the pages that slide in over it, and
-    -- the tabs down the left
-    Funk.makeHero(main)
-    local contentArea, backBtn = Funk.makeSheet(main)
-    backBtn.MouseButton1Click:Connect(function() F.selectTab(nil) end)
+    -- every tab on screen at once: a two-row menu, each tab in a note colour
+    local TAB_H = 59
+    local tabBar = Instance.new("Frame")
+    tabBar.Size = UDim2.new(1,-12,0,TAB_H); tabBar.Position = UDim2.new(0,6,0,47)
+    tabBar.BackgroundTransparency = 1
+    tabBar.BorderSizePixel = 0; tabBar.ZIndex = 2; tabBar.Parent = main
+    local tabGrid = Instance.new("UIGridLayout")
+    tabGrid.CellSize = UDim2.new(1/6, -4, 0, 27)
+    tabGrid.CellPadding = UDim2.new(0, 4, 0, 5)
+    tabGrid.SortOrder = Enum.SortOrder.LayoutOrder
+    tabGrid.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    tabGrid.Parent = tabBar
+
+    local TOP = 47 + TAB_H + 6
+    Funk.rule(main, TOP - 3)
+    local contentArea = Instance.new("Frame")
+    contentArea.Size = UDim2.new(1,0,1,-TOP)
+    contentArea.Position = UDim2.new(0,0,0,TOP)
+    contentArea.BackgroundTransparency = 1; contentArea.ZIndex = 2
+    contentArea.ClipsDescendants = true          -- a page sliding in stays inside
+    contentArea.Parent = main
     Funk.makeSweep(contentArea)
-    local list = Funk.make("ScrollingFrame", main, {
-        Name = "Tabs", Position = UDim2.new(0, 0, 0, BAR), Size = UDim2.new(0, Funk.LIST_W, 1, -BAR),
-        BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0, ZIndex = 3,
-        ScrollingDirection = Enum.ScrollingDirection.Y, ClipsDescendants = true,
-    })
-    Funk.list = list
 
     local tabNames   = { "📋 BINDS", "👯 COPY", "💪 ARMS", "✂ CUTTER", "🎥 CAM", "✈ FLY", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
     local pages      = {}
@@ -21109,46 +20888,33 @@ function F.buildGUI()
         page.CanvasSize = UDim2.new(0,0,0,0)
         page.AutomaticCanvasSize = Enum.AutomaticSize.Y
         page.ZIndex = 2
-        page.Visible = false; page.Parent = contentArea
+        page.Visible = (i == 1); page.Parent = contentArea
         pages[name] = page
         Funk.pages[page] = true
 
         local tb = Instance.new("TextButton")
         tb.Name = name
-        tb.Size = UDim2.new(0, 470, 0, 76)
+        tb.LayoutOrder = i
+        tb.Text = Funk.tabLabel(name)
         tb.BorderSizePixel = 0; tb.AutoButtonColor = false
-        tb.Parent = list
-        local st = Funk.dressTab(tb, i, name)
-        st.y = 16 + (i - 1) * 94
-        tb.Position = UDim2.new(0, st.dx - 48, 0, st.y)
-        Funk.paintTab(tb, false, true)
+        tb.Parent = tabBar
+        Funk.dressTab(tb, i)
+        Funk.paintTab(tb, i == 1, true)
 
         tabButtons[name] = tb
-        -- the open tab again: back to your character
-        tb.MouseButton1Click:Connect(function()
-            if F.shownTab == name then F.selectTab(nil) else F.selectTab(name) end
-        end)
+        tb.MouseButton1Click:Connect(function() F.selectTab(name) end)
     end
-    list.CanvasSize = UDim2.new(0, 0, 0, 16 + #tabNames * 94 + 8)
 
-    -- lets the tour (and anything else) switch tabs from code; nil goes
-    -- back to your character
+    -- lets the tour (and anything else) switch tabs from code
     F.tabButtons = tabButtons
-    F.shownTab = nil
+    local shownTab = tabNames[1]
     F.selectTab = function(name)
-        if name ~= nil and not pages[name] then return end
-        local changed = (name ~= F.shownTab)
-        F.shownTab = name
-        -- going back, the page stays up while its sheet slides away
-        if name then
-            for n, p in pairs(pages) do p.Visible = (n == name) end
-        end
+        if not pages[name] then return end
+        local changed = (name ~= shownTab)
+        shownTab = name
+        for n, p in pairs(pages) do p.Visible = (n == name) end
         for n, btn in pairs(tabButtons) do Funk.paintTab(btn, n == name) end
-        Funk.openSheet(name ~= nil, name and Funk.tabLabel(name))
-        if name and changed then
-            Funk.enterPage(pages[name])
-            Funk.centerTab(tabButtons[name])
-        end
+        if changed then Funk.enterPage(pages[name]) end
     end
 
     -- one tab failing to build mustn't stop the tabs after it from building
@@ -21172,26 +20938,27 @@ function F.buildGUI()
     pcall(Funk.applyTheme, currentThemeName)
     Funk.startLoop()
 
-    -- folded, it's just the strip with its buttons
-    local function panelSize()
-        return guiVisible and UDim2.new(0, MAIN_W, 0, MAIN_H) or UDim2.new(0, 374, 0, BAR)
-    end
-    local function fold(open, instant)
-        guiVisible = open
-        toggleBtn.Text = open and "HIDE" or "SHOW"
-        corner.Visible = open
-        if instant then
-            main.Size = panelSize()
-        else
-            TweenService:Create(main, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-                { Size = panelSize() }):Play()
+    F.setPanelOpen = function(open)
+        if guiVisible ~= open then
+            guiVisible = open
+            toggleBtn.Text = guiVisible and "HIDE" or "SHOW"
+            main.Size = UDim2.new(0, MAIN_W, 0, guiVisible and MAIN_H or 40)
         end
     end
-    F.setPanelOpen = function(open)
-        if guiVisible ~= open then fold(open, true) end
-    end
 
-    toggleBtn.MouseButton1Click:Connect(function() fold(not guiVisible) end)
+    toggleBtn.MouseButton1Click:Connect(function()
+        guiVisible = not guiVisible
+        toggleBtn.Text = guiVisible and "HIDE" or "SHOW"
+        local targetSize
+        if guiVisible then
+            targetSize = UDim2.new(0, MAIN_W, 0, MAIN_H)
+        else
+            targetSize = UDim2.new(0, MAIN_W, 0, 40)
+        end
+        TweenService:Create(main, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+            Size = targetSize
+        }):Play()
+    end)
 
     F.startVisualizerLoops()
     Menu.W, Menu.H = MAIN_W, MAIN_H
