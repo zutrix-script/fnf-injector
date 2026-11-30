@@ -33,6 +33,18 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.4.0
+      * NEW: FACE tab. A moving face for every pose on a Dynamic Head:
+        LEFT, DOWN, UP, RIGHT, an IDLE face and a STRAIN face, each made
+        with sliders or a preset. Faces pop in on the hit, wobble on
+        holds, ease back, get bigger the faster you sing, and blink.
+        SHOW IT ON ME holds a face while you make it; SEE MY FACE puts
+        the camera in front of you. Only you see these. Classic heads
+        keep the face decals in SETTINGS.
+      * FACE > EVERYONE SEES: give a face an animation with face
+        movement (like a Roblox mood) and the whole server sees it.
+        FIND MOODS lists the moods players in your server are wearing.
+
     v7.3.1
       * The menu from v7.2.12 is back.
       * STAGE STEP: once your opponent has stopped, your next note sends
@@ -358,7 +370,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.3.1"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.4.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -3499,6 +3511,7 @@ function Save.collect()
         currentSection = currentSectionIdx,
         favorites = favs,
         playlist = list,
+        faceFx = F.Face.save(),
         faceIds = { LEFT = faceIds.LEFT, DOWN = faceIds.DOWN, UP = faceIds.UP, RIGHT = faceIds.RIGHT },
         theme = currentThemeName,
         idleBPM = idleBPM, baseBPM = BASE_BPM,
@@ -3768,6 +3781,7 @@ function Save.apply(d, silentUi)
         end
     end)
 
+    sec("faceFx", function() F.Face.load(d.faceFx) end)
     sec("faces", function()
         if type(d.faceIds) ~= "table" then return end
         for _, k in ipairs({ "LEFT", "DOWN", "UP", "RIGHT" }) do
@@ -8346,7 +8360,7 @@ function F.noteRelease(row, copied)
         F.stopAnim(row.key)
     end
     F.releaseArrow(row.dir)
-    F.restoreFace()
+    F.restoreFace(row.dir)
     if spacing then spacing:OnSingStop(character) end
     if not copied then
         Notes.release(row.dir)
@@ -9809,6 +9823,7 @@ function F.cleanupAll()
     for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
     connections = {}; animator = nil; character = nil
     faceDecal = nil; defaultFaceId = nil
+    F.Face.clear()
     -- cutter tracks belonged to the animator that just went away
     cutterTrack = nil
     Pose.cache = {}
@@ -9941,6 +9956,7 @@ function F.initFace(char)
 end
 
 function F.swapFace(dir)
+    F.Face.press(dir)
     if not faceDecal then return end
     local id = faceIds[dir]
     if id and id ~= "" then
@@ -9948,9 +9964,439 @@ function F.swapFace(dir)
     end
 end
 
-function F.restoreFace()
+-- dir: the note that was let go; nil for all of them
+function F.restoreFace(dir)
+    if dir then F.Face.release(dir) else F.Face.clear() end
     if faceDecal and defaultFaceId then
         faceDecal.Texture = defaultFaceId
+    end
+end
+
+-- ============================================================
+--  FACE ANIMATOR
+--  Moves the face of a Dynamic Head through its FaceControls: one
+--  face per note, an idle face and a strained one. A face snaps in
+--  when you hit the note (with a little overshoot), wobbles while
+--  you hold, and eases back when you let go. It opens wider the
+--  faster you sing and blinks on its own. Roblox doesn't send these
+--  controls to anyone, so only you see it, and only your own face
+--  is ever touched. Classic heads keep the decal swap above.
+--  EVERYONE SEES: a face can be an animation instead (a Roblox mood,
+--  or any animation with face movement). Roblox does send those, so
+--  the whole server sees it. It plays under the poses, so it takes
+--  your face and leaves your body to them.
+-- ============================================================
+F.Face = {
+    on = true,
+    strength = 1,        -- every face times this
+    snap   = 0.06,       -- seconds to snap into a face
+    back   = 0.25,       -- seconds to ease out of one
+    least  = 0.15,       -- a quick tap still shows its face this long
+    pop    = 0.5,        -- how far it overshoots on the hit
+    wobble = 0.4,        -- how much a held note wobbles
+    faster = true,       -- bigger the faster you sing
+    blink  = true,
+    strain = true,       -- both of you fast: the strained face comes through
+    strainAt = 4,        -- notes a second, both
+
+    -- live
+    edit = "LEFT", preview = false, cam = false, camCF = nil, camAt = nil,
+    held = {}, downAt = {}, last = nil, lastUntil = 0, popAt = -10, hits = {},
+    cur = {}, wrote = {}, fc = nil, fcT = -10, fcOf = nil, strainNow = 0, blinkAt = 0, errT = -10,
+    ui = nil, refreshUI = nil,
+    anims = {}, tracks = {}, tracksOf = nil, playing = nil, playKey = nil, failed = {},
+}
+for _, poseName in ipairs({ "LEFT", "DOWN", "UP", "RIGHT", "IDLE" }) do
+    F.Face.anims[poseName] = { id = "", at = 0 }      -- at: 0 plays it, 1-100 freezes it that far in
+end
+F.Face.ORDER = { "LEFT", "DOWN", "UP", "RIGHT", "IDLE", "STRAIN" }
+
+-- each slider: its key, its label, the lowest it goes, and the face
+-- controls it drives above and below zero
+F.Face.CONTROLS = {
+    { "jaw",    "MOUTH OPEN",          0, { "JawDrop" } },
+    { "smile",  "SMILE / FROWN",      -1, { "LeftLipCornerPuller", "RightLipCornerPuller" }, { "LeftLipCornerDown", "RightLipCornerDown" } },
+    { "wide",   "WIDE LIPS (EE)",      0, { "LeftLipStretcher", "RightLipStretcher" } },
+    { "oo",     "ROUND LIPS (OO)",     0, { "Pucker" } },
+    { "top",    "TOP TEETH",           0, { "LeftUpperLipRaiser", "RightUpperLipRaiser" } },
+    { "bottom", "BOTTOM TEETH",        0, { "LeftLowerLipDepressor", "RightLowerLipDepressor" } },
+    { "side",   "MOUTH SIDEWAYS",     -1, { "MouthRight", "JawRight" }, { "MouthLeft", "JawLeft" } },
+    { "tongue", "TONGUE OUT",          0, { "TongueOut" } },
+    { "brows",  "BROWS UP / DOWN",    -1, { "LeftInnerBrowRaiser", "RightInnerBrowRaiser", "LeftOuterBrowRaiser", "RightOuterBrowRaiser" },
+        { "LeftBrowLowerer", "RightBrowLowerer", "Corrugator" } },
+    { "worry",  "WORRIED BROWS",       0, { "LeftInnerBrowRaiser", "RightInnerBrowRaiser" } },
+    { "lidL",   "LEFT EYE SHUT",       0, { "LeftEyeClosed" } },
+    { "lidR",   "RIGHT EYE SHUT",      0, { "RightEyeClosed" } },
+    { "big",    "EYES WIDE",           0, { "LeftEyeUpperLidRaiser", "RightEyeUpperLidRaiser" } },
+    { "squint", "SQUINT",              0, { "LeftCheekRaiser", "RightCheekRaiser" } },
+    { "lookX",  "LOOK LEFT / RIGHT",  -1, { "EyesLookRight" }, { "EyesLookLeft" } },
+    { "lookY",  "LOOK DOWN / UP",     -1, { "EyesLookUp" }, { "EyesLookDown" } },
+}
+F.Face.PRESETS = {
+    { "AH",     { jaw = 0.9, top = 0.3, brows = 0.4 } },
+    { "EE",     { jaw = 0.3, wide = 0.8, smile = 0.5, top = 0.5, bottom = 0.3 } },
+    { "OH",     { jaw = 0.65, oo = 0.55, brows = 0.2 } },
+    { "OO",     { jaw = 0.25, oo = 0.95, brows = 0.3 } },
+    { "HAPPY",  { jaw = 0.4, smile = 1, top = 0.4, squint = 0.5, brows = 0.4 } },
+    { "SMUG",   { smile = 0.7, side = 0.4, brows = -0.2, squint = 0.5, lookX = 0.4 } },
+    { "WINK",   { jaw = 0.25, smile = 0.9, lidL = 1, brows = 0.3 } },
+    { "TONGUE", { jaw = 0.6, tongue = 1, smile = 0.6, squint = 0.4 } },
+    { "ANGRY",  { jaw = 0.35, brows = -1, top = 0.8, bottom = 0.6, squint = 0.4, smile = -0.4 } },
+    { "SAD",    { smile = -0.9, worry = 1, lidL = 0.25, lidR = 0.25, lookY = -0.5 } },
+    { "SHOCK",  { jaw = 0.8, oo = 0.3, brows = 1, big = 1 } },
+    { "SCREAM", { jaw = 1, top = 0.8, bottom = 0.7, wide = 0.4, brows = -0.6, squint = 0.6 } },
+}
+F.Face.faces = {
+    LEFT   = { jaw = 0.35, wide = 0.8, smile = 0.5, top = 0.5, lookX = -0.6, side = -0.25 },
+    DOWN   = { jaw = 0.65, oo = 0.5, brows = -0.4, lookY = -0.6 },
+    UP     = { jaw = 0.95, top = 0.4, brows = 0.8, big = 0.6, lookY = 0.5 },
+    RIGHT  = { jaw = 0.45, smile = 0.9, wide = 0.3, top = 0.3, brows = 0.3, lookX = 0.6, side = 0.25 },
+    IDLE   = {},
+    STRAIN = { jaw = 0.5, top = 0.8, bottom = 0.7, wide = 0.5, brows = -1, squint = 0.7 },
+}
+
+-- your head's controls, looked for again after a respawn or an outfit change
+function F.Face.find()
+    local f = F.Face
+    if f.fc and f.fc.Parent and f.fcOf == character and f.fc:IsDescendantOf(Workspace) then return f.fc end
+    f.fc, f.wrote = nil, {}
+    local now = os.clock()
+    if not character or now - f.fcT < 0.5 then return nil end
+    f.fcT = now
+    local head = character:FindFirstChild("Head")
+    f.fc = head and head:FindFirstChildOfClass("FaceControls") or nil
+    f.fcOf = character
+    return f.fc
+end
+
+-- ---------- your notes ----------
+function F.Face.press(dir)
+    local f = F.Face
+    if not f.faces[dir] then return end
+    for i = #f.held, 1, -1 do if f.held[i] == dir then table.remove(f.held, i) end end
+    table.insert(f.held, dir)
+    local now = os.clock()
+    f.downAt[dir], f.popAt = now, now
+    f.last, f.lastUntil = dir, now + f.least
+    Tug.hit(f.hits)
+end
+
+function F.Face.release(dir)
+    local f = F.Face
+    for i = #f.held, 1, -1 do if f.held[i] == dir then table.remove(f.held, i) end end
+end
+
+function F.Face.clear()
+    F.Face.held, F.Face.last = {}, nil
+end
+
+-- the face to make right now, and how long that note's been held (nil: it isn't)
+function F.Face.which(now)
+    local f = F.Face
+    if f.preview then return f.edit, nil end
+    if not f.on then return nil, nil end
+    local dir = f.held[#f.held]
+    if dir then return dir, now - (f.downAt[dir] or now) end
+    if f.last and now < f.lastUntil then return f.last, nil end
+    return "IDLE", nil
+end
+
+-- ---------- EVERYONE SEES: a face that's an animation ----------
+function F.Face.trackFor(dir)
+    local f = F.Face
+    local a = dir and f.anims[dir]
+    if not a or a.id == "" or not animator or f.failed[a.id] then return nil end
+    if f.tracksOf ~= animator then
+        f.tracks, f.tracksOf, f.playing, f.playKey = {}, animator, nil, nil
+    end
+    local t = f.tracks[a.id]
+    if t then return t end
+    local ok, res = pcall(function()
+        local an = Instance.new("Animation")
+        an.AnimationId = "rbxassetid://" .. a.id
+        local tr = animator:LoadAnimation(an)
+        -- over the avatar's own mood, under every pose
+        tr.Priority = Enum.AnimationPriority.Movement
+        tr.Looped = true
+        return tr
+    end)
+    if not ok or not res then
+        f.failed[a.id] = true
+        F.notify("That face animation didn't load: " .. a.id, "warn")
+        return nil
+    end
+    f.tracks[a.id] = res
+    return res
+end
+
+function F.Face.stopTrack(fade)
+    local f = F.Face
+    if f.playing then pcall(function() f.playing:Stop(fade or f.back) end) end
+    f.playing, f.playKey = nil, nil
+end
+
+-- keep the right one playing; true while an animation has the face
+function F.Face.animate(dir)
+    local f = F.Face
+    local t = f.trackFor(dir)
+    if not t then
+        if f.playing then f.stopTrack() end
+        return false
+    end
+    local a = f.anims[dir]
+    -- a new press starts it over
+    local key = dir .. a.id .. ":" .. ((dir == "IDLE" or f.preview) and 0 or f.popAt)
+    if f.playing ~= t or f.playKey ~= key or not t.IsPlaying then
+        if f.playing and f.playing ~= t then f.stopTrack(f.snap) end
+        if f.playing ~= t or not t.IsPlaying then t:Play(f.snap, math.clamp(f.strength, 0.01, 1), 1) end
+        t.TimePosition = 0
+        t:AdjustSpeed(1)
+        f.playing, f.playKey = t, key
+    end
+    if a.at > 0 and t.Length > 0 then
+        t:AdjustSpeed(0)
+        t.TimePosition = math.max(t.Length - 0.02, 0) * math.clamp(a.at / 100, 0, 1)
+    end
+    return true
+end
+
+-- every mood worn in this server: { id, who }
+function F.Face.moods()
+    local out, seen = {}, {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local animate = plr.Character and plr.Character:FindFirstChild("Animate")
+        local mood = animate and animate:FindFirstChild("mood")
+        for _, an in ipairs(mood and mood:GetDescendants() or {}) do
+            if an:IsA("Animation") then
+                local id = an.AnimationId:match("%d+")
+                if id and not seen[id] then
+                    seen[id] = true
+                    table.insert(out, { id = id, who = plr.Name })
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- ---------- every frame ----------
+function F.Face.target(now)
+    local f, out = F.Face, {}
+    local dir, held = f.which(now)
+    local singing = dir ~= nil and dir ~= "IDLE"
+    if f.animate(dir) then
+        -- everyone sees this one: draw nothing over it, so you see what they do
+        for _, c in ipairs(f.CONTROLS) do out[c[1]] = 0 end
+        return out, singing, true
+    end
+    local face = dir and f.faces[dir] or {}
+    local gain = f.strength
+    if f.faster and singing and not f.preview then
+        gain = gain * (1 + 0.5 * math.clamp((Tug.rate(f.hits) - 2) / 5, 0, 1))
+    end
+    local pop = 0
+    if singing and not f.preview then pop = f.pop * math.exp(-(now - f.popAt) * 9) end
+    for _, c in ipairs(f.CONTROLS) do
+        local k = c[1]
+        local v = face[k] or 0
+        if k == "lookX" or k == "lookY" then
+            out[k] = v                       -- where you look doesn't get stronger
+        else
+            out[k] = v * gain * (1 + 0.5 * pop)
+        end
+    end
+    if singing and (face.jaw or 0) > 0.05 then
+        out.jaw = out.jaw + 0.3 * pop
+        if held and held > 0.25 and not f.preview then
+            out.jaw = out.jaw + 0.15 * f.wobble * math.sin(now * 34.5) * math.min((held - 0.25) / 0.2, 1)
+        end
+    end
+    -- both of you fast: the strained face comes through, the mouth still sings
+    if f.strainNow > 0.01 and not f.preview then
+        local s = f.faces.STRAIN
+        for _, c in ipairs(f.CONTROLS) do
+            local k = c[1]
+            if k == "jaw" then
+                out.jaw = math.max(out.jaw, (s.jaw or 0) * f.strainNow)
+            else
+                out[k] = out[k] + ((s[k] or 0) - out[k]) * 0.65 * f.strainNow
+            end
+        end
+    end
+    for _, c in ipairs(f.CONTROLS) do out[c[1]] = math.clamp(out[c[1]], c[3], 1) end
+    return out, singing, false
+end
+
+-- how shut a blink has the eyes right now
+function F.Face.blinkNow(now)
+    local f = F.Face
+    if not (f.blink and f.on) then return 0 end
+    if now > f.blinkAt + 0.16 then f.blinkAt = now + 1.8 + math.random() * 3.2 end
+    local p = (now - f.blinkAt) / 0.16
+    if p <= 0 or p >= 1 then return 0 end
+    return math.sin(math.pi * p)
+end
+
+function F.Face.write(fc, vals, shut)
+    local f, sum = F.Face, {}
+    for _, c in ipairs(f.CONTROLS) do
+        local v = vals[c[1]] or 0
+        local props = (v >= 0) and c[4] or c[5]
+        for _, p in ipairs(props or {}) do sum[p] = (sum[p] or 0) + math.abs(v) end
+    end
+    if shut > 0 then
+        sum.LeftEyeClosed = math.max(sum.LeftEyeClosed or 0, shut)
+        sum.RightEyeClosed = math.max(sum.RightEyeClosed or 0, shut)
+    end
+    -- a control at rest is left alone, so Roblox's own expressions still show
+    for p, v in pairs(sum) do
+        v = math.min(v, 1)
+        if v > 0.003 then
+            fc[p] = v
+            f.wrote[p] = true
+        elseif f.wrote[p] then
+            fc[p] = 0
+            f.wrote[p] = nil
+        end
+    end
+    for p in pairs(f.wrote) do
+        if sum[p] == nil then
+            fc[p] = 0
+            f.wrote[p] = nil
+        end
+    end
+end
+
+-- hand the face back
+function F.Face.rest()
+    local f = F.Face
+    f.stopTrack(0.1)
+    if f.fc and f.fc.Parent then
+        for p in pairs(f.wrote) do pcall(function() f.fc[p] = 0 end) end
+    end
+    f.wrote, f.cur = {}, {}
+end
+
+function F.Face.step(dt)
+    local f, now = F.Face, os.clock()
+    -- the preview and the close-up only last while you're on the FACE tab
+    if (f.preview or f.cam) and not (f.ui and F.vizShown(f.ui)) then
+        f.preview = false
+        f.look(false)
+        if f.refreshUI then f.refreshUI() end
+    end
+    local fc = f.find()
+    if not fc then return end
+    local want = 0
+    if f.strain and f.on and spacing and spacing.B then
+        local slow = math.min(Tug.rate(spacing.A.hits), Tug.rate(spacing.B.hits))
+        if slow >= f.strainAt then want = 1 end
+    end
+    f.strainNow = f.strainNow + (want - f.strainNow) * (1 - math.exp(-dt * 6))
+
+    local goal, singing, shared = f.target(now)
+    local k = 1 - math.exp(-dt * 3 / math.max(singing and f.snap or f.back, 0.01))
+    if f.preview then k = 1 - math.exp(-dt * 20) end
+    for _, c in ipairs(f.CONTROLS) do
+        local key = c[1]
+        local v = f.cur[key] or 0
+        v = v + (goal[key] - v) * k
+        if math.abs(v) < 0.002 and goal[key] == 0 then v = 0 end
+        f.cur[key] = v
+    end
+    f.write(fc, f.cur, (f.preview or shared) and 0 or f.blinkNow(now))
+end
+
+F.own(RunService.Heartbeat:Connect(function(dt)
+    local ok, err = pcall(F.Face.step, math.clamp(dt, 0, 0.1))
+    if not ok and os.clock() - F.Face.errT > 5 then
+        F.Face.errT = os.clock()
+        F.log("face: " .. tostring(err))
+    end
+end))
+
+-- ---------- SEE MY FACE: the camera in front of your head ----------
+-- The real camera is put back first thing every frame, so Roblox's own
+-- camera (and shift lock) never notices.
+function F.Face.look(on)
+    local f = F.Face
+    if f.cam == on then return end
+    f.cam = on
+    if on then
+        f.camAt = nil
+        RunService:BindToRenderStep("FNFFaceCamUndo", Enum.RenderPriority.First.Value, function()
+            local cam = Workspace.CurrentCamera
+            if cam and f.camCF then cam.CFrame = f.camCF end
+            f.camCF = nil
+        end)
+        RunService:BindToRenderStep("FNFFaceCam", Enum.RenderPriority.Last.Value, function()
+            local cam = Workspace.CurrentCamera
+            local head = character and character:FindFirstChild("Head")
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            if not cam or not head or not root then return end
+            f.camCF = cam.CFrame
+            local way = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+            if way.Magnitude < 0.05 then return end
+            local focus = head.Position
+            f.camAt = f.camAt and f.camAt:Lerp(focus, 0.25) or focus
+            cam.CFrame = CFrame.lookAt(f.camAt + way.Unit * (head.Size.Magnitude * 1.6 + 1.2) + Vector3.new(0, 0.25, 0), f.camAt)
+        end)
+    else
+        pcall(function() RunService:UnbindFromRenderStep("FNFFaceCam") end)
+        pcall(function() RunService:UnbindFromRenderStep("FNFFaceCamUndo") end)
+        local cam = Workspace.CurrentCamera
+        if cam and f.camCF then cam.CFrame = f.camCF end
+        f.camCF = nil
+    end
+end
+
+-- ---------- saving ----------
+F.Face.OPTIONS = {          -- key, lowest, highest
+    { "strength", 0, 1.5 }, { "snap", 0.02, 0.4 }, { "back", 0.03, 1.5 }, { "least", 0, 0.6 },
+    { "pop", 0, 1 }, { "wobble", 0, 1 }, { "strainAt", 1, 8 },
+}
+function F.Face.save()
+    local f = F.Face
+    local d = { on = f.on, faster = f.faster, blink = f.blink, strain = f.strain, faces = {}, anims = {} }
+    for name, a in pairs(f.anims) do d.anims[name] = { id = a.id, at = a.at } end
+    for _, o in ipairs(f.OPTIONS) do d[o[1]] = f[o[1]] end
+    for name, face in pairs(f.faces) do
+        local t = {}
+        for k, v in pairs(face) do t[k] = v end
+        d.faces[name] = t
+    end
+    return d
+end
+function F.Face.load(d)
+    local f = F.Face
+    if type(d) ~= "table" then return end
+    for _, k in ipairs({ "on", "faster", "blink", "strain" }) do
+        if type(d[k]) == "boolean" then f[k] = d[k] end
+    end
+    for _, o in ipairs(f.OPTIONS) do
+        local v = tonumber(d[o[1]])
+        if v and v == v then f[o[1]] = math.clamp(v, o[2], o[3]) end
+    end
+    if type(d.anims) == "table" then
+        for name, a in pairs(f.anims) do
+            local from = d.anims[name]
+            if type(from) == "table" then
+                a.id = (type(from.id) == "string") and (from.id:gsub("%D", "")) or ""
+                local at = tonumber(from.at) or 0
+                a.at = (at == at) and math.clamp(math.floor(at), 0, 100) or 0
+            end
+        end
+    end
+    if type(d.faces) ~= "table" then return end
+    for _, name in ipairs(f.ORDER) do
+        if type(d.faces[name]) == "table" then
+            local t = {}
+            for _, c in ipairs(f.CONTROLS) do
+                local v = tonumber(d.faces[name][c[1]])
+                if v and v == v and v ~= 0 then t[c[1]] = math.clamp(v, c[3], 1) end
+            end
+            f.faces[name] = t
+        end
     end
 end
 
@@ -15769,6 +16215,206 @@ function F.buildTab_Arms(pages)
     end
 end
 
+-- ============================================================
+--  FACE TAB
+-- ============================================================
+function F.buildTab_Face(pages)
+    local pg = pages["😮 FACE"]
+    local f = F.Face
+    local C = Color3.fromRGB
+    local GREY, OFF, ON, PINK, BLUE = C(130,130,150), C(35,35,55), C(60,190,120), C(255,80,180), C(0,200,255)
+    local y = 8
+    local painters = {}
+
+    local function title(text, col)
+        F.makeDivider(pg, y, col)
+        F.makeLabel(pg, text, UDim2.new(0,8,0,y+6), UDim2.new(1,-16,0,20), col, Enum.TextXAlignment.Left, 12)
+        y = y + 30
+    end
+    local function help(text, h)
+        local l = F.makeLabel(pg, text, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,h), GREY, Enum.TextXAlignment.Left, 9)
+        l.TextWrapped = true
+        l.TextYAlignment = Enum.TextYAlignment.Top
+        y = y + h + 6
+        return l
+    end
+    local function toggle(x, name, get, set)
+        local b = F.makeBtn(pg, "", UDim2.new(0,x,0,y), UDim2.new(0,190,0,28), OFF, nil, 10)
+        local function paint()
+            b.Text = name .. (get() and ": ON" or ": OFF")
+            b.BackgroundColor3 = get() and ON or OFF
+        end
+        b.MouseButton1Click:Connect(function() set(not get()); f.refreshUI() end)
+        table.insert(painters, paint)
+    end
+    local col = 0
+    local function slider(label, minV, maxV, get, set)
+        local x = (col == 0) and 8 or 206
+        F.makeLabel(pg, label, UDim2.new(0,x,0,y), UDim2.new(0,138,0,16), C(160,160,160), Enum.TextXAlignment.Left, 9)
+        local v = F.makeLabel(pg, "", UDim2.new(0,x+138,0,y), UDim2.new(0,52,0,16), PINK, Enum.TextXAlignment.Right, 9)
+        F.regText(v)
+        local s = F.makeSlider(pg, UDim2.new(0,x,0,y+18), UDim2.new(0,190,0,12), minV, maxV, get(), function(val)
+            -- easy to land on nothing at all
+            if minV < 0 and math.abs(val) < 0.04 then val = 0 end
+            set(val)
+            v.Text = string.format("%.2f", val)
+        end)
+        table.insert(painters, function()
+            s.setValue(get(), false)
+            v.Text = string.format("%.2f", get())
+        end)
+        if col == 1 then y = y + 40 end
+        col = 1 - col
+    end
+
+    -- ── on / off ──
+    f.ui = F.makeLabel(pg, "😮 FACE ANIMATOR", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,20), PINK, Enum.TextXAlignment.Left, 12)
+    y = y + 24
+    help("A moving face for every pose. It snaps in on the note, moves while you hold and eases back when you let go. Needs a Dynamic Head. Faces made with sliders only show on your screen (and your recordings). EVERYONE SEES below uses animations, which the whole server sees.", 42)
+    local status = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,16), BLUE, Enum.TextXAlignment.Left, 10)
+    y = y + 22
+    toggle(8, "FACE ANIMATOR", function() return f.on end, function(v)
+        f.on = v
+        f.clear()
+    end)
+    toggle(206, "SEE MY FACE", function() return f.cam end, function(v) f.look(v) end)
+    y = y + 38
+
+    -- ── the faces ──
+    title("MAKE A FACE", BLUE)
+    help("Pick which face to change. SHOW IT ON ME holds it on your face while you work on it.", 16)
+    local picks = {}
+    for i, name in ipairs(f.ORDER) do
+        local b = F.makeBtn(pg, name, UDim2.new(0, 8 + (i-1) * 65, 0, y), UDim2.new(0, 61, 0, 28), OFF, nil, 9)
+        b.MouseButton1Click:Connect(function()
+            f.edit = name
+            f.refreshUI()
+        end)
+        picks[name] = b
+    end
+    table.insert(painters, function()
+        for name, b in pairs(picks) do b.BackgroundColor3 = (name == f.edit) and BLUE or OFF end
+    end)
+    y = y + 34
+    toggle(8, "SHOW IT ON ME", function() return f.preview end, function(v) f.preview = v end)
+    local reset = F.makeBtn(pg, "CLEAR THIS FACE", UDim2.new(0,206,0,y), UDim2.new(0,190,0,28), C(170,35,35), nil, 10)
+    reset.MouseButton1Click:Connect(function()
+        f.faces[f.edit] = {}
+        f.refreshUI()
+    end)
+    y = y + 36
+    for i, p in ipairs(f.PRESETS) do
+        local c, r = (i - 1) % 4, math.floor((i - 1) / 4)
+        local b = F.makeBtn(pg, p[1], UDim2.new(0, 8 + c * 98, 0, y + r * 30), UDim2.new(0, 94, 0, 26), OFF, nil, 9)
+        b.MouseButton1Click:Connect(function()
+            local t = {}
+            for k, v in pairs(p[2]) do t[k] = v end
+            f.faces[f.edit] = t
+            f.refreshUI()
+        end)
+    end
+    y = y + math.ceil(#f.PRESETS / 4) * 30 + 8
+    for _, c in ipairs(f.CONTROLS) do
+        local key = c[1]
+        slider(c[2], c[3], 1, function() return f.faces[f.edit][key] or 0 end, function(v)
+            f.faces[f.edit][key] = (v ~= 0) and v or nil
+        end)
+    end
+    y = y + 6
+
+    -- ── everyone sees ──
+    title("EVERYONE SEES", C(120,220,160))
+    help("Give the face you picked above an animation with face movement, like a Roblox mood, and everyone sees that instead of your sliders. Moods only move the face. FIND MOODS lists the ones players here are wearing. It has to be one this game lets you load.", 56)
+    local idLbl = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,90,0,28), C(120,220,160), Enum.TextXAlignment.Left, 10)
+    local idBox = F.makeBox(pg, UDim2.new(0,104,0,y), UDim2.new(0,206,0,28), "Animation ID", "")
+    local clearBtn = F.makeBtn(pg, "CLEAR", UDim2.new(0,316,0,y), UDim2.new(0,80,0,28), C(170,35,35), nil, 9)
+    local function setId(id)
+        local a = f.anims[f.edit]
+        if a then
+            a.id = id
+            f.failed[id] = nil
+        elseif id ~= "" then
+            F.notify("STRAIN is only made with sliders. Pick another face.", "warn")
+        end
+        f.refreshUI()
+    end
+    idBox.FocusLost:Connect(function() setId((idBox.Text:gsub("%D", ""))) end)
+    clearBtn.MouseButton1Click:Connect(function() setId("") end)
+    table.insert(painters, function()
+        local a = f.anims[f.edit]
+        idLbl.Text = f.edit
+        idBox.Text = a and a.id or ""
+        idBox.PlaceholderText = a and "Animation ID" or "sliders only"
+    end)
+    y = y + 34
+    slider("FREEZE AT % (0 = plays)", 0, 100, function() return f.anims[f.edit] and f.anims[f.edit].at or 0 end, function(v)
+        if f.anims[f.edit] then f.anims[f.edit].at = math.floor(v) end
+    end)
+    local findBtn = F.makeBtn(pg, "FIND MOODS", UDim2.new(0,206,0,y), UDim2.new(0,190,0,30), C(70,120,255), nil, 10)
+    col = 0
+    y = y + 40
+    local results = Instance.new("ScrollingFrame")
+    results.Size = UDim2.new(1,-16,0,84); results.Position = UDim2.new(0,8,0,y)
+    results.BackgroundColor3 = C(12,11,18); results.BackgroundTransparency = 0.25
+    results.BorderSizePixel = 0; results.ScrollBarThickness = 3
+    results.CanvasSize = UDim2.new(0,0,0,0); results.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    results.Parent = pg; F.uiCorner(results, UDim.new(0,6))
+    local rl = Instance.new("UIListLayout"); rl.Padding = UDim.new(0,2); rl.Parent = results
+    findBtn.MouseButton1Click:Connect(function()
+        for _, c in ipairs(results:GetChildren()) do
+            if c:IsA("TextButton") then c:Destroy() end
+        end
+        local list = f.moods()
+        for _, m in ipairs(list) do
+            local row = F.makeBtn(results, m.who .. "'s mood  ·  " .. m.id, UDim2.new(0,2,0,0), UDim2.new(1,-4,0,24), C(28,28,42), nil, 9)
+            row.MouseButton1Click:Connect(function() setId(m.id) end)
+        end
+        F.notify(#list > 0 and (#list .. " moods found. Click one to use it.") or "Nobody here is wearing a mood", "info")
+    end)
+    y = y + 94
+
+    -- ── how it moves ──
+    title("HOW IT MOVES", PINK)
+    toggle(8, "BIGGER WHEN FASTER", function() return f.faster end, function(v) f.faster = v end)
+    toggle(206, "BLINKING", function() return f.blink end, function(v) f.blink = v end)
+    y = y + 34
+    toggle(8, "STRAIN WHEN BOTH FAST", function() return f.strain end, function(v) f.strain = v end)
+    y = y + 38
+    local function option(label, key)
+        for _, o in ipairs(f.OPTIONS) do
+            if o[1] == key then
+                slider(label, o[2], o[3], function() return f[key] end, function(v) f[key] = v end)
+            end
+        end
+    end
+    option("STRENGTH", "strength")
+    option("STRAIN AT (notes/s, both)", "strainAt")
+    option("SNAP IN (s)", "snap")
+    option("EASE BACK (s)", "back")
+    option("POP ON THE HIT", "pop")
+    option("WOBBLE ON HOLDS", "wobble")
+    option("A TAP SHOWS FOR (s)", "least")
+
+    f.refreshUI = function()
+        if not status.Parent then return end
+        for _, p in ipairs(painters) do p() end
+    end
+    f.refreshUI()
+    task.spawn(function()
+        while F.alive do
+            if not status.Parent then break end
+            if f.fc and f.fc.Parent then
+                status.Text = "Dynamic Head found: ready"
+            elseif character then
+                status.Text = "No Dynamic Head on this avatar. Use the face decals in SETTINGS."
+            else
+                status.Text = "waiting for your character"
+            end
+            task.wait(0.5)
+        end
+    end)
+end
+
 function F.buildTab_Binds(pages)
     local pg1 = pages["📋 BINDS"]
 
@@ -15809,7 +16455,7 @@ function F.buildTab_Binds(pages)
             local chosenId = F.rollBindingAnimId(row)   -- follows the note's mode
             F.playAnim(row.key, chosenId, row.speedMult, row.holdLoop); F.hitArrow(row.dir); F.swapFace(row.dir)
         end)
-        testBtn.MouseButton1Up:Connect(function()   F.stopAnim(row.key); F.releaseArrow(row.dir); F.restoreFace() end)
+        testBtn.MouseButton1Up:Connect(function()   F.stopAnim(row.key); F.releaseArrow(row.dir); F.restoreFace(row.dir) end)
 
         local sy = y + 30
         F.makeLabel(pg1, "SPD", UDim2.new(0,8,0,sy), UDim2.new(0,32,0,22), Color3.fromRGB(160,160,160), Enum.TextXAlignment.Left, 10)
@@ -20300,7 +20946,7 @@ function F.buildTab_Settings(pages)
         UDim2.new(0,8,0,120), UDim2.new(1,-16,0,20),
         Color3.fromRGB(255,80,180), Enum.TextXAlignment.Left, 12)
     F.regText(faceTitle)
-    F.makeLabel(pg6, "Only works if your character has a face decal on its head.",
+    F.makeLabel(pg6, "Classic heads only (a face decal). Newer heads: use the FACE tab.",
         UDim2.new(0,8,0,142), UDim2.new(1,-16,0,18),
         Color3.fromRGB(130,130,150), Enum.TextXAlignment.Left, 10)
 
@@ -20875,7 +21521,7 @@ function F.buildGUI()
     contentArea.Parent = main
     Funk.makeSweep(contentArea)
 
-    local tabNames   = { "📋 BINDS", "👯 COPY", "💪 ARMS", "✂ CUTTER", "🎥 CAM", "✈ FLY", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
+    local tabNames   = { "📋 BINDS", "👯 COPY", "💪 ARMS", "😮 FACE", "✂ CUTTER", "🎥 CAM", "✈ FLY", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
     local pages      = {}
     local tabButtons = {}
 
@@ -20919,7 +21565,7 @@ function F.buildGUI()
 
     -- one tab failing to build mustn't stop the tabs after it from building
     for _, tab in ipairs({
-        { "BINDS", F.buildTab_Binds }, { "COPY", F.buildTab_Copy }, { "ARMS", F.buildTab_Arms },
+        { "BINDS", F.buildTab_Binds }, { "COPY", F.buildTab_Copy }, { "ARMS", F.buildTab_Arms }, { "FACE", F.buildTab_Face },
         { "CUTTER", F.buildTab_Cutter }, { "CAM", F.buildTab_Cam }, { "FLY", F.buildTab_Fly },
         { "FALL", F.buildTab_Fall }, { "FX", F.buildTab_FX }, { "RESULT", F.buildTab_Result },
         { "SHOW", F.buildTab_Show }, { "SETTINGS", F.buildTab_Settings },
@@ -21002,6 +21648,8 @@ function F.teardown()
     pcall(function() if legsLocked then F.applyLegsLock(false) end end)
     pcall(function() F.releaseHeldRows() end)
     pcall(F.restoreFace)
+    pcall(F.Face.look, false)
+    pcall(F.Face.rest)
     pcall(Sil.clearAll)
     pcall(function() if spacing then spacing:Destroy(); spacing = nil end end)
     pcall(F.stopWatchingTargetAnims)
