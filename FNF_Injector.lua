@@ -33,6 +33,11 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.2.12
+      * FLY tab > FACE TO FACE: LEFT goes forward, toward them, and
+        RIGHT goes backward. LEFT stops 4 studs short of them, so you
+        never fly through or past them. SIDE TO SIDE is unchanged.
+
     v7.2.11
       * SETTINGS > RP TUG-OF-WAR > PIN A LINE: pin a line where you
         stand or click where it goes. It's a wall: you get pushed
@@ -338,7 +343,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.2.11"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.2.12"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -5138,7 +5143,7 @@ end
 --  Space and Ctrl take it up and down. Every pose moves you a few
 --  studs its way:
 --    FACE TO FACE: you face who you fly with (FLY WITH, else your FNF opponent);
---                  LEFT and RIGHT step you to your own left and right
+--                  LEFT goes forward, toward them, and RIGHT goes backward
 --    SIDE TO SIDE: you turn to the screen, like an FNF stage; LEFT and
 --                  RIGHT go screen left and screen right
 --  UP and DOWN go up and down in both. With RETURN on, you drift back
@@ -5164,7 +5169,8 @@ function Fly.partner()
     return nil, nil
 end
 
--- Which way you face, and which way a RIGHT pose takes you (both flat).
+-- Which way you face, and the right of the layout: screen right in SIDE TO
+-- SIDE, your own right in FACE TO FACE (both flat).
 function Fly.frame()
     local cam = Workspace.CurrentCamera
     local cl = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
@@ -5187,10 +5193,21 @@ end
 function Fly.dirVec(dir)
     if dir == "UP" then return Fly.UP end
     if dir == "DOWN" then return -Fly.UP end
-    local _, right = Fly.frame()
-    if dir == "LEFT" then return -right end
-    if dir == "RIGHT" then return right end
+    local face, right = Fly.frame()
+    local fwd = (Fly.layout == "SIDE") and -right or face     -- FACE TO FACE: LEFT is forward, RIGHT is back
+    if dir == "LEFT" then return fwd end
+    if dir == "RIGHT" then return -fwd end
     return nil
+end
+
+-- FACE TO FACE: how far forward you can still go before you're right up
+-- against them, so LEFT never takes you through or past them.
+Fly.GAP = 4
+function Fly.roomAhead(face)
+    local pr = Fly.partnerRoot
+    if not (pr and pr.Parent) then return math.huge end
+    local d = pr.Position - (Fly.home + Fly.retOff)
+    return math.max(Vector3.new(d.X, 0, d.Z):Dot(face) - Fly.GAP, 0)
 end
 
 function Fly.onPose(dir)
@@ -5205,13 +5222,15 @@ function Fly.onPose(dir)
     if Fly.snapCut and cut then Fly.snapPending = true end
     Fly.held[dir] = true
     Fly.lastPose = now
+    local dist = Fly.poseDist
+    if dir == "LEFT" and Fly.layout ~= "SIDE" then dist = math.min(dist, Fly.roomAhead(step)) end
     if Fly.returnHome then
-        local o = Fly.retOff + step * Fly.poseDist
+        local o = Fly.retOff + step * dist
         local cap = Fly.poseDist * 2           -- mashing one way doesn't send you off for miles
         if o.Magnitude > cap then o = o.Unit * cap end
         Fly.retOff = o
     else
-        Fly.home = Fly.home + step * Fly.poseDist
+        Fly.home = Fly.home + step * dist
     end
 end
 
@@ -18395,7 +18414,7 @@ function F.buildTab_Fly(pages)
     faceBtn.MouseButton1Click:Connect(function() Fly.layout = "FACE"; paintLayout() end)
     sideBtn.MouseButton1Click:Connect(function() Fly.layout = "SIDE"; paintLayout() end)
     y = y + 34
-    local lh = F.makeLabel(pg, "FACE TO FACE: you face who you picked in FLY WITH (or your FNF opponent), and LEFT / RIGHT step you to your own left and right around them. SIDE TO SIDE: you turn to the screen like on an FNF stage, and LEFT / RIGHT go screen left and screen right. UP and DOWN go up and down in both.",
+    local lh = F.makeLabel(pg, "FACE TO FACE: you face who you picked in FLY WITH (or your FNF opponent). LEFT goes forward, toward them, and RIGHT goes backward. SIDE TO SIDE: you turn to the screen like on an FNF stage, and LEFT / RIGHT go screen left and screen right. UP and DOWN go up and down in both.",
         UDim2.new(0,8,0,y), UDim2.new(1,-16,0,52), C(130,130,150), Enum.TextXAlignment.Left, 9)
     lh.TextWrapped = true
     lh.TextYAlignment = Enum.TextYAlignment.Top
