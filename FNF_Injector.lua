@@ -33,6 +33,18 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.7.0
+      * NEW: AIR TUG OF WAR in the FLY tab. The tug of war from RP MODE,
+        in the air, with who you fly with: each of your notes pulls you
+        toward them, each of theirs pushes you back, and whoever hits
+        faster wins ground. CLOSEST, FURTHEST, the slow-down near the
+        ends, glide time and TUG SPEED (40 studs a second at most) can
+        be set. STAY LEVEL keeps your height. A meter in the tab shows
+        where you are between CLOSEST and FURTHEST and who's winning.
+        No text on screen. AERIAL FIGHT and this take turns.
+        EVERYONE SEES: your character pulled and pushed.
+        ONLY YOU SEE: the meter.
+
     v7.6.0
       * REMOVED: the RECREATIONS tab from v7.5.0.
       * NEW: AERIAL FIGHT replaces AIR COMBAT in the FLY tab. Nobody
@@ -385,7 +397,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.6.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.7.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -607,6 +619,21 @@ local Fly = {
     partnerRoot = nil, partnerT = 0, facing = "", snapPending = false,
     tracks = nil, curAnim = nil, refreshUI = nil,
     withPlr = nil, refreshWith = nil, paintCopy = nil,   -- FLY WITH: the player you picked
+
+    -- AIR TUG OF WAR (see AIR TUG OF WAR)
+    tug = {
+        pull  = 1.5,    -- studs each of your notes pulls you toward them
+        push  = 1.2,    -- studs each of their notes pushes you back
+        near  = 3.5,    -- CLOSEST: studs apart, never closer
+        far   = 25,     -- FURTHEST: studs apart, never further
+        zone  = 4,      -- studs from either end where notes start moving you less
+        glide = 0.25,   -- seconds a move takes to (nearly) finish
+        speed = 40,     -- studs a second: no tug move is ever faster (40 at most)
+        level = true,   -- STAY LEVEL: the tug runs flat and you keep your height
+        -- live
+        on = false, foe = nil, conn = nil, charConn = nil, gen = 0, pending = 0,
+        mine = {}, theirs = {}, msg = "", starting = false, refreshUI = nil,
+    },
 }
 
 -- ============================================================
@@ -3633,6 +3660,7 @@ function Save.collect()
         fall = Fall.saveData(),
 
         air = Air.saveData(),
+        flyTug = Fly.tugSave(),
 
         idle = { id = Idle.id, auto = Idle.auto },
         copy = { walkToo = Copy.walkToo, sync = Copy.sync, speed = Copy.speed, into = Copy.into,
@@ -3883,6 +3911,7 @@ function Save.apply(d, silentUi)
     sec("ride",    function() copyInto(Ride, d.ride, { enabled = true }) end)
     sec("fly",     function() copyInto(Fly, d.fly, { enabled = true }) end)
     sec("air",     function() Air.loadData(d.air) end)
+    sec("flyTug",  function() Fly.tugLoad(d.flyTug) end)
     sec("fall",    function() Fall.loadData(d.fall) end)
     sec("idle",    function()
         if type(d.idle) ~= "table" then return end
@@ -5359,7 +5388,7 @@ function Fly.start()
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not root or not hum or hum.Health <= 0 then
-        if not Air.starting then F.notify("No character to fly with", "warn") end
+        if not (Air.starting or Fly.tug.starting) then F.notify("No character to fly with", "warn") end
         return false
     end
     if Ride.enabled then Ride.unlock("flying instead") end
@@ -5401,7 +5430,7 @@ function Fly.start()
         end
     end))
     if Fly.refreshUI then Fly.refreshUI() end
-    if not Air.starting then       -- AERIAL FIGHT took off: it puts no text on screen
+    if not (Air.starting or Fly.tug.starting) then     -- AERIAL FIGHT / AIR TUG OF WAR took off: no text on screen
         F.notify("Flying — move keys to fly, Space up, Ctrl down, your poses move you", "success")
     end
     return true
@@ -5410,8 +5439,9 @@ end
 function Fly.stop(reason)
     if not Fly.enabled then return end
     Fly.enabled = false
-    local quiet = Air.on           -- in an AERIAL FIGHT: the FLY tab says why, not the screen
+    local quiet = Air.on or Fly.tug.on     -- AERIAL FIGHT / AIR TUG OF WAR: the FLY tab says why, not the screen
     if Air.on then Air.stop(reason or "you landed") end
+    if Fly.tug.on then Fly.tugStop(reason or "you landed") end
     if Fly.conn then Fly.conn:Disconnect(); Fly.conn = nil end
     pcall(function() if Fly.lv then Fly.lv:Destroy() end end)
     pcall(function() if Fly.att then Fly.att:Destroy() end end)
@@ -5465,6 +5495,7 @@ function Fly.step(dt)
     end
     local face = Fly.frame()
     local airMove = Air.on and Air.step(dt, now) or Fly.ZERO     -- AERIAL FIGHT: charges, knockback, cruise
+    local tugMove = Fly.tug.on and Fly.tugStep(dt) or Fly.ZERO    -- AIR TUG OF WAR: your notes and theirs
 
     -- move keys move the spot you hover at; Space and Ctrl take it up and down
     local move = Fly.ZERO
@@ -5489,7 +5520,7 @@ function Fly.step(dt)
         if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then move = move - Fly.UP end
     end
     if move.Magnitude > 1 then move = move.Unit end
-    local stepV = move * math.clamp(Fly.speed, 2, 40) * dt + airMove
+    local stepV = move * math.clamp(Fly.speed, 2, 40) * dt + airMove + tugMove
     if stepV.Magnitude > 40 * dt then stepV = stepV.Unit * (40 * dt) end      -- never past 40 studs/s
     Fly.home = Fly.home + stepV
 
@@ -5499,7 +5530,7 @@ function Fly.step(dt)
         if Fly.retOff.Magnitude < 0.01 then Fly.retOff = Fly.ZERO end
     end
     local goal = Fly.home + Fly.retOff
-    if Fly.hover and not Air.on then goal = goal + Vector3.new(0, math.sin(now * 2.2) * 0.3, 0) end
+    if Fly.hover and not (Air.on or Fly.tug.on) then goal = goal + Vector3.new(0, math.sin(now * 2.2) * 0.3, 0) end
 
     -- the point you're steered to eases toward the goal: a pose move takes about poseTime
     local prev = Fly.pos
@@ -5509,8 +5540,8 @@ function Fly.step(dt)
         prev = Fly.snapTo(root, goal)
         Fly.home = Fly.home + (prev - goal)     -- a wall stopped you short: that's your spot now
         Fly.pos = prev
-    elseif Air.on then
-        Fly.pos = goal          -- the fight's moves are already 40 studs a second at most
+    elseif Air.on or Fly.tug.on then
+        Fly.pos = goal          -- the fight's and the tug's moves glide by themselves, 40 studs a second at most
     else
         Fly.pos = prev + (goal - prev) * (1 - math.exp(-dt * 3 / math.max(Fly.poseTime, 0.03)))
     end
@@ -5523,8 +5554,11 @@ function Fly.step(dt)
         Fly.home, Fly.pos = Fly.home - back, Fly.pos - back
         err = Fly.pos - root.Position
     end
-    local vel = err * 10 + ff
-    local cap = Air.on and 40 or 80
+    -- AERIAL FIGHT / AIR TUG OF WAR: this frame's own move is carried by ff alone,
+    -- so you go at exactly their speed instead of overshooting it a little
+    local busy = Air.on or Fly.tug.on
+    local vel = (busy and (err - (Fly.pos - prev)) or err) * 10 + ff
+    local cap = busy and 40 or 80
     if vel.Magnitude > cap then vel = vel.Unit * cap end
     lv.VectorVelocity = vel
 
@@ -5776,6 +5810,7 @@ function Air.start()
         Air.say("pick who you fly with first (FLY WITH, top of this tab)")
         return
     end
+    if Fly.tug.on then Fly.tugStop("aerial fight instead") end
     if not Fly.enabled then
         Air.starting = true
         local ok = Fly.start()
@@ -5984,6 +6019,232 @@ function Air.vibrate(root, rot, dt, now)
         cf = cf * CFrame.Angles(0.07 * amt * math.sin(now * w * 1.13), 0, 0.07 * amt * math.sin(now * w * 0.91 + 1))
     end
     root.CFrame = cf
+end
+
+-- ============================================================
+--  AIR TUG OF WAR (FLY tab)
+--  The tug of war from RP MODE (SETTINGS tab), in the air, with who
+--  you fly with (FLY WITH, else your FNF opponent). Each of your notes
+--  pulls you toward them, each of theirs pushes you back: whoever hits
+--  faster wins ground. Never closer than CLOSEST or further than
+--  FURTHEST; near either end each note moves you less and less, so you
+--  ease into the edge. Moves glide, and walls, floors and ceilings
+--  still stop you.
+--  Only your own character moves, never faster than TUG SPEED (40
+--  studs a second at most, your fly keys included). If they run this
+--  too, their script moves them. No text on screen: the FLY tab shows
+--  what's happening.
+-- ============================================================
+Fly.tug.LIMITS = {
+    pull = { 0.5, 5 }, push = { 0.5, 5 }, near = { 2, 20 }, far = { 6, 60 },
+    zone = { 0.5, 10 }, glide = { 0.05, 1 }, speed = { 10, 40 },
+}
+
+function Fly.tugSave()
+    local T = Fly.tug
+    local d = { level = T.level }
+    for k in pairs(T.LIMITS) do d[k] = T[k] end
+    return d
+end
+
+function Fly.tugLoad(d)
+    if type(d) ~= "table" then return end
+    local T = Fly.tug
+    for k, lim in pairs(T.LIMITS) do
+        local v = tonumber(d[k])
+        if v and v == v then T[k] = math.clamp(v, lim[1], lim[2]) end
+    end
+    if type(d.level) == "boolean" then T.level = d.level end
+end
+
+-- what's going on, for the tab
+function Fly.tugSay(msg)
+    Fly.tug.msg = msg or ""
+    if Fly.tug.refreshUI then pcall(Fly.tug.refreshUI) end
+end
+
+function Fly.tugFoeRoot()
+    local c = Fly.tug.foe and Fly.tug.foe.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+-- CLOSEST and FURTHEST (FURTHEST at least a stud past CLOSEST)
+function Fly.tugEnds()
+    local T = Fly.tug
+    return T.near, math.max(T.far, T.near + 1)
+end
+
+-- how far your spot is from them, and the way from them to it
+-- (level with STAY LEVEL on: you keep your height)
+function Fly.tugGap(fr)
+    local rel = Fly.home - fr.Position
+    if Fly.tug.level then rel = Vector3.new(rel.X, 0, rel.Z) end
+    local d = rel.Magnitude
+    if d > 1e-3 then return d, rel / d end
+    local look = Fly.rot and Fly.rot.LookVector or Vector3.new(0, 0, -1)
+    local back = Vector3.new(-look.X, 0, -look.Z)
+    return d, (back.Magnitude > 1e-3) and back.Unit or Vector3.new(0, 0, 1)
+end
+
+-- a share of the room left: the whole step far from the end, less and
+-- less the closer you get, so you never slam into it
+function Fly.tugSoft(s, room)
+    if room <= 0.01 then return 0 end
+    return math.min(s, room * (1 - math.exp(-s / math.max(Fly.tug.zone, 0.1))))
+end
+
+-- step > 0 moves you away from them, < 0 toward them
+function Fly.tugMove(step)
+    local T = Fly.tug
+    local fr = Fly.tugFoeRoot()
+    if not (fr and Fly.home) or step == 0 then return end
+    local d = Fly.tugGap(fr) + T.pending           -- where the moves still gliding leave you
+    local lo, hi = Fly.tugEnds()
+    local s = math.abs(step)
+    local amount = (step > 0) and Fly.tugSoft(s, hi - d) or Fly.tugSoft(s, d - lo)
+    if amount < 0.005 then return end
+    T.pending = T.pending + ((step > 0) and amount or -amount)
+end
+
+-- one of your notes (not one COPY pressed for you)
+function Fly.tugPull()
+    local T = Fly.tug
+    if not T.on then return end
+    Tug.hit(T.mine)
+    Fly.tugMove(-T.pull)
+end
+
+-- ---------- their notes ----------
+function Fly.tugUnbind()
+    local T = Fly.tug
+    for _, k in ipairs({ "conn", "charConn" }) do
+        if T[k] then
+            pcall(function() T[k]:Disconnect() end)
+            T[k] = nil
+        end
+    end
+end
+
+function Fly.tugBind()
+    Fly.tugUnbind()
+    local T = Fly.tug
+    local foe = T.foe
+    if not foe then return end
+    local function bind(char)
+        task.spawn(function()
+            local hum = char and char:WaitForChild("Humanoid", 8)
+            local anr = hum and (hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 5))
+            if not anr or T.foe ~= foe or not T.on then return end
+            if T.conn then T.conn:Disconnect() end
+            T.conn = F.own(anr.AnimationPlayed:Connect(function(track)
+                local ok, err = pcall(Fly.tugTheirPose, track)
+                if not ok then F.log("air tug of war: " .. tostring(err)) end
+            end))
+        end)
+    end
+    if foe.Character then bind(foe.Character) end
+    T.charConn = F.own(foe.CharacterAdded:Connect(bind))
+end
+
+-- one of their poses pushes you back (not their walk, idle or emotes)
+function Fly.tugTheirPose(track)
+    local T = Fly.tug
+    if not T.on then return end
+    local id = Copy.idOf(track)
+    if not id or not Copy.isPose(T.foe, track, id) then return end
+    if Copy.calib and Copy.calib.plr == T.foe then return end     -- calibrating them for COPY
+    Tug.hit(T.theirs)
+    Fly.tugMove(T.push)
+end
+
+-- ---------- start / stop ----------
+function Fly.tugStart()
+    local T = Fly.tug
+    if T.on then return end
+    local foe = Fly.who()
+    if not foe or not foe.Parent then
+        Fly.tugSay("pick who you fly with first (FLY WITH, top of this tab)")
+        return
+    end
+    if Air.on then Air.stop("air tug of war instead") end
+    if not Fly.enabled then
+        T.starting = true
+        local ok = Fly.start()
+        T.starting = false
+        if not ok then
+            Fly.tugSay("couldn't take off: no character to fly with")
+            return
+        end
+    end
+    T.foe, T.on, T.gen = foe, true, T.gen + 1
+    T.pending, T.mine, T.theirs = 0, {}, {}
+    if Fly.home then
+        -- your poses don't move you their usual way now: any pose move left is your spot
+        Fly.home = Fly.home + Fly.retOff
+        Fly.retOff = Fly.ZERO
+    end
+    Fly.tugBind()
+    Fly.tugSay("tugging with " .. foe.DisplayName)
+end
+
+function Fly.tugStop(reason)
+    local T = Fly.tug
+    if not T.on then return end
+    T.on = false
+    T.gen = T.gen + 1
+    T.pending = 0
+    Fly.tugUnbind()
+    Fly.tugSay(reason and ("stopped: " .. reason) or "stopped")
+end
+
+function Fly.tugToggle()
+    if Fly.tug.on then Fly.tugStop() else Fly.tugStart() end
+end
+
+-- ---------- every frame, from Fly.step ----------
+-- How far your spot moves this frame (Fly.step caps everything at 40).
+function Fly.tugStep(dt)
+    local T = Fly.tug
+    if not (T.foe and T.foe.Parent) then
+        Fly.tugStop("they left")
+        return Fly.ZERO
+    end
+    if Fly.who() ~= T.foe then
+        Fly.tugStop("you picked someone else to fly with")
+        return Fly.ZERO
+    end
+    local fr = Fly.tugFoeRoot()
+    if not (fr and Fly.home) then
+        T.pending = 0
+        return Fly.ZERO
+    end
+    if math.abs(T.pending) < 0.005 then
+        T.pending = 0
+        return Fly.ZERO
+    end
+    local d, away = Fly.tugGap(fr)
+    local k = 1 - math.exp(-dt * 3 / math.max(T.glide, 0.03))
+    local top = math.min(T.speed, 40) * dt
+    local mv = math.clamp(T.pending * k, -top, top)
+    T.pending = T.pending - mv
+    -- never past either end, whatever moved you two in between
+    local lo, hi = Fly.tugEnds()
+    if mv > 0 then
+        mv = math.min(mv, math.max(hi - d, 0))
+    else
+        mv = -math.min(-mv, math.max(d - lo, 0))
+    end
+    return away * mv
+end
+
+-- for the tab: notes a second each, and who's winning ground
+function Fly.tugScore()
+    local T = Fly.tug
+    local me, them = Tug.rate(T.mine), Tug.rate(T.theirs)
+    local who = "even"
+    if me > them + 0.3 then who = "you're winning ground"
+    elseif them > me + 0.3 then who = "they're winning ground" end
+    return me, them, who
 end
 
 -- ============================================================
@@ -8030,7 +8291,7 @@ end
 -- ============================================================
 -- copied: COPY ARROWS pressed it for you because they hit that arrow. It
 -- poses you and moves you like your own press, but it isn't your note: no
--- heal request, no hit on your opponent, no AERIAL FIGHT pose, and it doesn't
+-- heal request, no hit on your opponent, no AERIAL FIGHT or AIR TUG note, and it doesn't
 -- count toward your notes, health or BPM.
 function F.notePress(row, copied)
     Chars.sing(row.dir)
@@ -8064,10 +8325,12 @@ function F.notePress(row, copied)
     F.swapFace(row.dir)
     if spacing then spacing:Hit(character) end
     if Fly.enabled then
-        if not Air.on then
+        if Air.on then
+            if not copied then Air.onPress(row.dir) end
+        elseif Fly.tug.on then
+            if not copied then Fly.tugPull() end     -- AIR TUG OF WAR: your notes pull you toward them
+        else
             Fly.onPose(row.dir)            -- copied too: you fly that way like them
-        elseif not copied then
-            Air.onPress(row.dir)
         end
     elseif Fall.on then
         Fall.onPose(row.dir)               -- copied too: their arrows budge you as well
@@ -18912,6 +19175,8 @@ function F.buildTab_Fly(pages)
                 local how
                 if Air.on then
                     how = "aerial fight with " .. (Air.foe and Air.foe.DisplayName or "your opponent")
+                elseif Fly.tug.on then
+                    how = "air tug of war with " .. (Fly.tug.foe and Fly.tug.foe.DisplayName or "your opponent")
                 elseif Fly.layout == "SIDE" then
                     how = "side to side: facing the screen"
                 elseif Fly.facing ~= "" then
@@ -19054,7 +19319,7 @@ function F.buildTab_Fly(pages)
         UDim2.new(0,8,0,y), UDim2.new(1,-16,0,40), C(130,130,150), Enum.TextXAlignment.Left, 9)
     fh.TextWrapped = true
     fh.TextYAlignment = Enum.TextYAlignment.Top
-    F.buildAirSection(pg, y + 46)
+    F.buildAirTugSection(pg, F.buildAirSection(pg, y + 46) + 8)
 end
 
 -- ============================================================
@@ -19062,7 +19327,7 @@ end
 -- ============================================================
 -- ============================================================
 -- ── FLY TAB: FLY WITH (player search) ──
--- Who you fly with: FACE TO FACE faces them, AERIAL FIGHT fights them and
+-- Who you fly with: FACE TO FACE faces them, AERIAL FIGHT fights them, AIR TUG OF WAR tugs with them and
 -- COPY THEIR ARROWS copies them. Nobody picked: your FNF opponent.
 -- ============================================================
 function Fly.pickWith(p)
@@ -19075,6 +19340,7 @@ function Fly.pickWith(p)
     if Fly.refreshWith then pcall(Fly.refreshWith) end
     if Fly.paintCopy then pcall(Fly.paintCopy) end
     if Air.refreshUI then pcall(Air.refreshUI) end
+    if Fly.tug.refreshUI then pcall(Fly.tug.refreshUI) end
 end
 
 function F.buildFlyWith(pg, y)
@@ -19110,7 +19376,7 @@ function F.buildFlyWith(pg, y)
     local function paintWho()
         local p = Fly.who()
         if p and p == Fly.withPlr then
-            whoLbl.Text = "flying with " .. p.DisplayName .. " (@" .. p.Name .. "): you face them, AERIAL FIGHT fights them, COPY THEIR ARROWS copies them"
+            whoLbl.Text = "flying with " .. p.DisplayName .. " (@" .. p.Name .. "): you face them, AERIAL FIGHT fights them, AIR TUG OF WAR tugs with them, COPY THEIR ARROWS copies them"
             whoLbl.TextColor3 = C(120,220,255)
         elseif p then
             whoLbl.Text = "nobody picked: using your FNF opponent, " .. p.DisplayName
@@ -19318,6 +19584,147 @@ function F.buildAirSection(pg, y)
         paintStatus()
     end
     Air.refreshUI()
+    return y
+end
+
+function F.buildAirTugSection(pg, y)
+    local C = Color3.fromRGB
+    local CYAN = C(0, 200, 255)
+    local PINK = C(255, 90, 120)
+    local GREY = C(130, 130, 150)
+    local T = Fly.tug
+
+    F.makeDivider(pg, y, CYAN); y = y + 6
+    local title = F.makeLabel(pg, "AIR TUG OF WAR", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,20), CYAN, Enum.TextXAlignment.Left, 12)
+    title.Font = Enum.Font.GothamBold
+    y = y + 24
+    local function note(str, h)
+        local l = F.makeLabel(pg, str, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,h), GREY, Enum.TextXAlignment.Left, 9)
+        l.TextWrapped = true
+        l.TextYAlignment = Enum.TextYAlignment.Top
+        y = y + h + 4
+    end
+    note("The tug of war from RP MODE, in the air, with who you fly with (FLY WITH, else your FNF opponent). Each of your notes pulls you toward them, each of theirs pushes you back: whoever hits faster wins ground. Never closer than CLOSEST or further than FURTHEST, and near either end each note moves you less. While it's on, your poses don't move you their usual way. Nothing pops up on your screen: it's all shown here.", 84)
+    note("EVERYONE SEES your character pulled and pushed (TUG SPEED at most, 40 studs a second with your fly keys too). ONLY YOU SEE this meter. They're pulled and pushed too only if they run this. AERIAL FIGHT and this take turns: starting one stops the other.", 56)
+
+    local startBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,388,0,32), C(35,35,55), nil, 11)
+    startBtn.MouseButton1Click:Connect(function() Fly.tugToggle() end)
+    y = y + 38
+
+    -- the meter: where you are between CLOSEST and FURTHEST
+    local ends = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,190,0,14), GREY, Enum.TextXAlignment.Left, 9)
+    local endsR = F.makeLabel(pg, "", UDim2.new(0,206,0,y), UDim2.new(0,190,0,14), GREY, Enum.TextXAlignment.Right, 9)
+    y = y + 16
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(0, 388, 0, 12); bar.Position = UDim2.new(0, 8, 0, y)
+    bar.BackgroundColor3 = Funk.INK; bar.BackgroundTransparency = 0.1; bar.BorderSizePixel = 0
+    Funk.done[bar] = true
+    bar.Parent = pg
+    F.uiCorner(bar, UDim.new(0, 2))
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(0, 0, 1, 0); fill.BackgroundColor3 = CYAN; fill.BackgroundTransparency = 0.35
+    fill.BorderSizePixel = 0
+    Funk.done[fill] = true
+    fill.Parent = bar
+    local mark = Instance.new("Frame")
+    mark.Size = UDim2.new(0, 4, 1, 6); mark.AnchorPoint = Vector2.new(0.5, 0.5)
+    mark.Position = UDim2.new(0, 0, 0.5, 0); mark.BackgroundColor3 = C(255, 255, 255); mark.BorderSizePixel = 0
+    Funk.done[mark] = true
+    mark.Parent = bar
+    y = y + 18
+
+    local lines = {}
+    for i = 1, 3 do
+        local l = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,14), C(160,160,180), Enum.TextXAlignment.Left, 9)
+        l.TextTruncate = Enum.TextTruncate.AtEnd
+        lines[i] = l
+        y = y + 15
+    end
+    y = y + 6
+
+    local function paint()
+        local lo, hi = Fly.tugEnds()
+        ends.Text = string.format("◀ CLOSEST %.1f", lo)
+        endsR.Text = string.format("FURTHEST %.0f ▶", hi)
+        local fr, d = Fly.tugFoeRoot(), nil
+        if T.on and fr and Fly.home then d = Fly.tugGap(fr) end
+        if d then
+            local f = math.clamp((d - lo) / math.max(hi - lo, 1e-3), 0, 1)
+            mark.Position = UDim2.new(f, 0, 0.5, 0)
+            fill.Size = UDim2.new(f, 0, 1, 0)
+            mark.Visible = true
+        else
+            mark.Visible = false
+            fill.Size = UDim2.new(0, 0, 1, 0)
+        end
+        if T.on then
+            local me, them, who = Fly.tugScore()
+            lines[1].Text = string.format("tugging with %s  |  %.1f studs apart", T.foe and T.foe.DisplayName or "", d or 0)
+            lines[1].TextColor3 = CYAN
+            lines[2].Text = string.format("you %.1f notes/s  ·  them %.1f notes/s  |  %s", me, them, who)
+            lines[2].TextColor3 = (who == "you're winning ground") and C(60,190,120) or (who == "even" and C(160,160,180) or PINK)
+            local spd = (Fly.root and Fly.root.Parent) and Fly.root.AssemblyLinearVelocity.Magnitude or 0
+            lines[3].Text = string.format("you move %.0f studs/s  ·  %s", spd, T.level and "staying level" or "straight at them")
+            lines[3].TextColor3 = C(160,160,180)
+        else
+            local who = Fly.who()
+            lines[1].Text = who and ("ready: you'd tug with " .. who.DisplayName .. ". START takes off too if you're not flying.")
+                or "pick who you fly with (FLY WITH, top of this tab), then START"
+            lines[1].TextColor3 = GREY
+            lines[2].Text = T.msg
+            lines[2].TextColor3 = (T.msg:sub(1, 4) == "pick" or T.msg:sub(1, 5) == "could") and C(255,160,40) or GREY
+            lines[3].Text = ""
+        end
+    end
+    task.spawn(function()
+        while F.alive do
+            task.wait(0.1)
+            if not startBtn.Parent then break end
+            paint()
+        end
+    end)
+
+    local function slider(key, label, fmt)
+        local lim = T.LIMITS[key]
+        F.makeLabel(pg, label, UDim2.new(0,8,0,y), UDim2.new(0,270,0,18), C(160,160,160), Enum.TextXAlignment.Left, 10)
+        local vlbl = F.makeLabel(pg, string.format(fmt, T[key]), UDim2.new(0,286,0,y), UDim2.new(0,110,0,18),
+            CYAN, Enum.TextXAlignment.Right, 10)
+        F.regText(vlbl)
+        F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), lim[1], lim[2], T[key], function(val)
+            T[key] = math.clamp(val, lim[1], lim[2])
+            vlbl.Text = string.format(fmt, T[key])
+            paint()
+        end)
+        y = y + 44
+    end
+    slider("pull",  "YOUR NOTE PULLS YOU (studs)", "%.1f")
+    slider("push",  "THEIR NOTE PUSHES YOU (studs)", "%.1f")
+    slider("near",  "CLOSEST (studs apart)", "%.1f")
+    slider("far",   "FURTHEST (studs apart)", "%.0f")
+    slider("zone",  "SLOW DOWN NEAR THE ENDS (studs)", "%.1f")
+    slider("glide", "GLIDE TIME (s)", "%.2f")
+    slider("speed", "TUG SPEED (studs/s)", "%.0f")
+
+    local levelBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,388,0,26), C(35,35,55), nil, 9)
+    local function paintLevel()
+        levelBtn.Text = T.level and "STAY LEVEL: ON (you keep your height; Space / Ctrl still work)"
+            or "STAY LEVEL: OFF (pulled straight at them, up or down too)"
+        levelBtn.BackgroundColor3 = T.level and C(60,190,120) or C(35,35,55)
+    end
+    paintLevel()
+    levelBtn.MouseButton1Click:Connect(function()
+        T.level = not T.level
+        paintLevel()
+    end)
+    y = y + 32
+
+    T.refreshUI = function()
+        if not startBtn.Parent then return end
+        startBtn.Text = T.on and "STOP AIR TUG OF WAR" or "START AIR TUG OF WAR"
+        startBtn.BackgroundColor3 = T.on and C(0,140,190) or C(35,35,55)
+        paint()
+    end
+    T.refreshUI()
     return y
 end
 -- ============================================================
@@ -21351,6 +21758,7 @@ function F.teardown()
     pcall(function() if Fall.on then Fall.stop() end end)
     pcall(Fall.unbindShake)
     pcall(function() Air.stop(); Air.unbindFoe(); Air.stopAnims(0) end)
+    pcall(function() Fly.tugStop(); Fly.tugUnbind() end)
     pcall(function() Copy.setTarget(nil) end)
     pcall(Vid.stopStage)
     pcall(Vid.stop)
