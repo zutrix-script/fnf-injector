@@ -33,18 +33,20 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
-    v7.5.0
-      * NEW: RECREATIONS tab. Fights from FNF, performed with your own
-        character in time with your music. First disc: THE ReMATTch
-        (Vs. Matt), with three sections: BALLIN' (REV-MIXED), BALLIN'
-        REMIX (FINAL ROUND) and BOXING MATCH, each charted beat by
-        beat from the videos, with named parts to start from.
-        Play BOYFRIEND or MATT: both come from the same chart, so two
-        players on opposite sides fight each other.
-        EVERYONE SEES: your character's moves (40 studs a second at
-        most; walls, ledges and your opponent stop it) and your arrow
-        poses, one per move. ONLY YOU SEE: fighting poses on your
-        joints, afterimages, camera hits.
+    v7.6.0
+      * REMOVED: the RECREATIONS tab from v7.5.0.
+      * NEW: AERIAL FIGHT replaces AIR COMBAT in the FLY tab. Nobody
+        takes damage. You charge at who you fly with, again and again:
+        hit a pose right as you reach them and your hit lands; miss it
+        and you're knocked back 3 studs (you can set it). If they hit a
+        pose at that same moment too, it's a CLASH and you vibrate in
+        the air. AUTO CRUISE carries the fight across the sky, with its
+        own speed and turn; two of you cruising go the same way. Charge,
+        back-off and knockback speeds can be set; everything together
+        is 40 studs a second at most. No text on your screen: what's
+        happening is shown in the tab.
+        EVERYONE SEES: your charges, knockbacks, vibrating and cruising.
+        ONLY YOU SEE: the flashes and camera kicks.
 
     v7.4.0
       * NEW: FACE tab. A moving face for every pose on a Dynamic Head:
@@ -383,7 +385,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.5.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.6.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -608,34 +610,32 @@ local Fly = {
 }
 
 -- ============================================================
---  AIR COMBAT STATE (see AIR COMBAT)
+--  AERIAL FIGHT STATE (see AERIAL FIGHT)
 -- ============================================================
 local Air = {
-    rounds      = 3,        -- 1, 3 or 5: best of
-    damage      = 4,        -- % of a health bar each hit takes
-    dashDist    = 5,        -- studs a jab dashes you at them (never faster than 40 studs a second)
-    knock       = 3,        -- studs their hit knocks you back
-    koHold      = 1.5,      -- seconds you hang there KO'd before you fall
-    circle      = true,     -- slowly circle each other
-    circleSpeed = 12,       -- degrees a second
-    keepClose   = true,     -- fly too far off and you're pulled back toward them
-    maxDist     = 30,       -- studs
-    sameArrow   = true,     -- a clash needs the same arrow (when it can tell which arrow they hit)
-    clashWindow = 0.15,     -- seconds apart your note and theirs can be and still clash
-    tpDist      = 10,       -- studs a clash teleports you, at most
-    jabLEFT = "", jabDOWN = "", jabUP = "", jabRIGHT = "",   -- "" = that arrow's own pose
+    fightDist   = 12,       -- studs apart between charges
+    contact     = 3.5,      -- studs apart when a charge reaches them
+    gap         = 1.5,      -- seconds between charges
+    window      = 0.15,     -- seconds early or late a pose still counts
+    knock       = 3,        -- studs a missed charge knocks you back
+    clashTime   = 1,        -- seconds a clash vibrates you
+    shake       = 60,       -- % how hard a clash vibrates you
+    chargeSpeed = 40,       -- studs/s (everything here: 40 at most)
+    backSpeed   = 20,       -- studs/s back out to fighting distance
+    knockSpeed  = 30,       -- studs/s
+    cruise      = true,     -- AUTO CRUISE: the fight travels through the air
+    cruiseSpeed = 12,       -- studs/s
+    cruiseTurn  = 8,        -- degrees a second the course curves
+    flashes     = true,     -- flashes at the hits (only you see)
+    camKick     = true,     -- your camera kicks on hits (only you see)
     hitAnim     = "",       -- "" = your character's own fall animation
-    koAnim      = "",       -- "" = your character's fall animation, held still
-    winAnim     = "",       -- "" = your character's cheer
 
     -- live
-    on = false, state = "OFF", foe = nil, foeConn = nil, foeCharConn = nil, gen = 0,
-    round = 1, winsMe = 0, winsThem = 0, hpMe = 1, hpThem = 1,
-    off = Vector3.new(0, 0, 0), kbVel = Vector3.new(0, 0, 0), tilt = 0, tiltKick = 0,
-    dash = nil, drop = nil, ko = false, falling = false,
-    mine = {}, theirs = {},
-    lagT = 0, lagV = 0.15, hitN = 0, bannerN = 0,
-    tracks = {}, tracksFor = nil, hud = nil, refreshUI = nil,
+    on = false, phase = "OFF", phaseT = 0, foe = nil, foeConn = nil, foeCharConn = nil, gen = 0,
+    arrive = nil, press = nil, theirs = {}, backing = false, knockDir = nil, knockLeft = 0,
+    tilt = 0, tiltKick = 0, jit = Vector3.new(0, 0, 0),
+    stats = { onTime = 0, missed = 0, clashes = 0 }, last = "", msg = "", starting = false,
+    lagT = 0, lagV = 0.15, hitN = 0, tracks = {}, tracksFor = nil, refreshUI = nil,
 }
 
 -- ============================================================
@@ -3204,7 +3204,6 @@ function Keys.rows()
     add(Cam2.introKey, "Intro shot")
     add(Cam2.outroKey, "Outro shot")
     add(Cutscene.key, "Cutscene mode")
-    add(F.Rec.key, "Recreations: perform / stop")
 
     add("--", "INTRO TRANSITIONS")
     for _, e in ipairs(Keys.intro) do add(e.key, e.label) end
@@ -3526,7 +3525,6 @@ function Save.collect()
         favorites = favs,
         playlist = list,
         faceFx = F.Face.save(),
-        recFx = F.Rec.save(),
         faceIds = { LEFT = faceIds.LEFT, DOWN = faceIds.DOWN, UP = faceIds.UP, RIGHT = faceIds.RIGHT },
         theme = currentThemeName,
         idleBPM = idleBPM, baseBPM = BASE_BPM,
@@ -3634,12 +3632,7 @@ function Save.collect()
 
         fall = Fall.saveData(),
 
-        air = { rounds = Air.rounds, damage = Air.damage, dashDist = Air.dashDist, knock = Air.knock,
-                koHold = Air.koHold, circle = Air.circle, circleSpeed = Air.circleSpeed,
-                keepClose = Air.keepClose, maxDist = Air.maxDist, sameArrow = Air.sameArrow,
-                clashWindow = Air.clashWindow, tpDist = Air.tpDist,
-                jabLEFT = Air.jabLEFT, jabDOWN = Air.jabDOWN, jabUP = Air.jabUP, jabRIGHT = Air.jabRIGHT,
-                hitAnim = Air.hitAnim, koAnim = Air.koAnim, winAnim = Air.winAnim },
+        air = Air.saveData(),
 
         idle = { id = Idle.id, auto = Idle.auto },
         copy = { walkToo = Copy.walkToo, sync = Copy.sync, speed = Copy.speed, into = Copy.into,
@@ -3797,7 +3790,6 @@ function Save.apply(d, silentUi)
     end)
 
     sec("faceFx", function() F.Face.load(d.faceFx) end)
-    sec("recFx", function() F.Rec.load(d.recFx) end)
     sec("faces", function()
         if type(d.faceIds) ~= "table" then return end
         for _, k in ipairs({ "LEFT", "DOWN", "UP", "RIGHT" }) do
@@ -3890,7 +3882,7 @@ function Save.apply(d, silentUi)
 
     sec("ride",    function() copyInto(Ride, d.ride, { enabled = true }) end)
     sec("fly",     function() copyInto(Fly, d.fly, { enabled = true }) end)
-    sec("air",     function() copyInto(Air, d.air, { on = true }) end)
+    sec("air",     function() Air.loadData(d.air) end)
     sec("fall",    function() Fall.loadData(d.fall) end)
     sec("idle",    function()
         if type(d.idle) ~= "table" then return end
@@ -5367,7 +5359,7 @@ function Fly.start()
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not root or not hum or hum.Health <= 0 then
-        F.notify("No character to fly with", "warn")
+        if not Air.starting then F.notify("No character to fly with", "warn") end
         return false
     end
     if Ride.enabled then Ride.unlock("flying instead") end
@@ -5409,13 +5401,16 @@ function Fly.start()
         end
     end))
     if Fly.refreshUI then Fly.refreshUI() end
-    F.notify("Flying — move keys to fly, Space up, Ctrl down, your poses move you", "success")
+    if not Air.starting then       -- AERIAL FIGHT took off: it puts no text on screen
+        F.notify("Flying — move keys to fly, Space up, Ctrl down, your poses move you", "success")
+    end
     return true
 end
 
-function Fly.stop(reason, limp)
+function Fly.stop(reason)
     if not Fly.enabled then return end
     Fly.enabled = false
+    local quiet = Air.on           -- in an AERIAL FIGHT: the FLY tab says why, not the screen
     if Air.on then Air.stop(reason or "you landed") end
     if Fly.conn then Fly.conn:Disconnect(); Fly.conn = nil end
     pcall(function() if Fly.lv then Fly.lv:Destroy() end end)
@@ -5423,9 +5418,6 @@ function Fly.stop(reason, limp)
     Fly.lv, Fly.att = nil, nil
     Fly.stopAnims()
     local hum, root = Fly.hum, Fly.root
-    if limp and Air.limpFall(hum, root, Fly.savedAuto) then
-        hum, root = nil, nil      -- KO'd: you fall limp and get up once you land
-    end
     if hum and hum.Parent then
         pcall(function()
             hum.PlatformStand = false
@@ -5445,7 +5437,7 @@ function Fly.stop(reason, limp)
     Fly.root, Fly.hum, Fly.savedAuto, Fly.home, Fly.pos = nil, nil, nil, nil, nil
     Fly.partnerRoot, Fly.facing = nil, ""
     if Fly.refreshUI then Fly.refreshUI() end
-    F.notify(reason and ("Stopped flying — " .. reason) or "Stopped flying", "info")
+    if not quiet then F.notify(reason and ("Stopped flying — " .. reason) or "Stopped flying", "info") end
 end
 
 function Fly.toggle()
@@ -5472,7 +5464,7 @@ function Fly.step(dt)
         Fly.partnerRoot, Fly.facing = r, name or ""
     end
     local face = Fly.frame()
-    if Air.on then Air.step(dt, now) end
+    local airMove = Air.on and Air.step(dt, now) or Fly.ZERO     -- AERIAL FIGHT: charges, knockback, cruise
 
     -- move keys move the spot you hover at; Space and Ctrl take it up and down
     local move = Fly.ZERO
@@ -5497,16 +5489,17 @@ function Fly.step(dt)
         if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then move = move - Fly.UP end
     end
     if move.Magnitude > 1 then move = move.Unit end
-    if Air.ko then move = Fly.ZERO end     -- KO'd: you can't fly anywhere
-    Fly.home = Fly.home + move * math.clamp(Fly.speed, 2, 40) * dt
+    local stepV = move * math.clamp(Fly.speed, 2, 40) * dt + airMove
+    if stepV.Magnitude > 40 * dt then stepV = stepV.Unit * (40 * dt) end      -- never past 40 studs/s
+    Fly.home = Fly.home + stepV
 
     -- after a pose: back to your spot once every note is let go
     if Fly.returnHome and next(Fly.held) == nil and now - Fly.lastPose > Fly.poseTime then
         Fly.retOff = Fly.retOff * math.exp(-dt * 3 / math.max(Fly.returnTime, 0.05))
         if Fly.retOff.Magnitude < 0.01 then Fly.retOff = Fly.ZERO end
     end
-    local goal = Fly.home + Fly.retOff + Air.off
-    if Fly.hover then goal = goal + Vector3.new(0, math.sin(now * 2.2) * 0.3, 0) end
+    local goal = Fly.home + Fly.retOff
+    if Fly.hover and not Air.on then goal = goal + Vector3.new(0, math.sin(now * 2.2) * 0.3, 0) end
 
     -- the point you're steered to eases toward the goal: a pose move takes about poseTime
     local prev = Fly.pos
@@ -5516,6 +5509,8 @@ function Fly.step(dt)
         prev = Fly.snapTo(root, goal)
         Fly.home = Fly.home + (prev - goal)     -- a wall stopped you short: that's your spot now
         Fly.pos = prev
+    elseif Air.on then
+        Fly.pos = goal          -- the fight's moves are already 40 studs a second at most
     else
         Fly.pos = prev + (goal - prev) * (1 - math.exp(-dt * 3 / math.max(Fly.poseTime, 0.03)))
     end
@@ -5529,7 +5524,8 @@ function Fly.step(dt)
         err = Fly.pos - root.Position
     end
     local vel = err * 10 + ff
-    if vel.Magnitude > 80 then vel = vel.Unit * 80 end
+    local cap = Air.on and 40 or 80
+    if vel.Magnitude > cap then vel = vel.Unit * cap end
     lv.VectorVelocity = vel
 
     -- face the way the layout says, leaning into your moves
@@ -5543,33 +5539,60 @@ function Fly.step(dt)
         Fly.tilt = Fly.tilt:Lerp(want, 1 - math.exp(-8 * dt))
         rot = rot * CFrame.Angles(Fly.tilt.X, 0, Fly.tilt.Z)
     end
-    if Air.tilt ~= 0 then rot = rot * CFrame.Angles(Air.tilt, 0, 0) end   -- thrown back by a hit, or KO'd
-    root.CFrame = CFrame.new(root.Position) * rot
+    if Air.tilt ~= 0 then rot = rot * CFrame.Angles(Air.tilt, 0, 0) end   -- into a charge, thrown back by a miss
+    Air.vibrate(root, rot, dt, now)        -- root.CFrame: shaking in a clash, else just turned
     root.AssemblyAngularVelocity = Fly.ZERO
 
     Fly.animStep(actual.Magnitude)
 end
 
 -- ============================================================
---  AIR COMBAT (FLY tab)
---  Hand-to-hand in the air with your FNF opponent, for RP. Nobody
---  takes real damage: both health bars are only on your screen.
---  Everyone sees your own character: your jabs (a dash at them and
---  back), the knockback, the KO and the fall, and the clash teleport.
---  The flashes and banners are only on your screen. If your opponent
---  runs this too, their script does the same for them.
---
---  Your notes are jabs. Their notes (every pose their character plays)
---  hit you. Hit the same arrow at the same moment as them and it's a
---  CLASH: nobody gets hurt, and you teleport somewhere else mid-air.
+--  AERIAL FIGHT (FLY tab)
+--  A fight in the air with who you fly with. Nobody takes damage.
+--  You charge at them, over and over. Hit a pose right as you reach
+--  them and your hit lands; miss it and you're knocked back. If they
+--  hit a pose at that same moment too, it's a CLASH: you lock
+--  together and vibrate in the air. AUTO CRUISE carries the fight
+--  across the sky while you fight.
+--  Everyone sees your own character: the charges, the knockback, the
+--  vibrating, the cruise. Nothing of theirs is moved: if they run
+--  this too, their script does the same for them, and you travel
+--  together. No text on screen: what's happening is in the tab.
+--  Every move here, all together, is 40 studs a second at most.
 -- ============================================================
 Air.ZERO = Vector3.new(0, 0, 0)
-Air.DIRS = { "LEFT", "DOWN", "UP", "RIGHT" }
-Air.WHITE  = Color3.fromRGB(245, 245, 255)
-Air.PINK   = Color3.fromRGB(255, 80, 180)
-Air.CYAN   = Color3.fromRGB(80, 200, 255)
-Air.GOLD   = Color3.fromRGB(255, 220, 80)
-Air.RED    = Color3.fromRGB(255, 70, 70)
+Air.UP = Vector3.new(0, 1, 0)
+Air.MAX = 40
+Air.CYAN = Color3.fromRGB(80, 200, 255)
+Air.GOLD = Color3.fromRGB(255, 220, 80)
+Air.RED  = Color3.fromRGB(255, 70, 70)
+-- what's saved, and the range each setting may be
+Air.LIMITS = {
+    fightDist = { 6, 25 }, contact = { 2.5, 6 }, gap = { 0.5, 4 }, window = { 0.05, 0.4 },
+    knock = { 0, 6 }, clashTime = { 0.3, 3 }, shake = { 0, 100 },
+    chargeSpeed = { 10, 40 }, backSpeed = { 5, 40 }, knockSpeed = { 10, 40 },
+    cruiseSpeed = { 0, 30 }, cruiseTurn = { 0, 30 },
+}
+Air.FLAGS = { "cruise", "flashes", "camKick" }
+
+function Air.saveData()
+    local d = { hitAnim = Air.hitAnim }
+    for k in pairs(Air.LIMITS) do d[k] = Air[k] end
+    for _, k in ipairs(Air.FLAGS) do d[k] = Air[k] end
+    return d
+end
+
+function Air.loadData(d)
+    if type(d) ~= "table" then return end
+    for k, lim in pairs(Air.LIMITS) do
+        local v = tonumber(d[k])
+        if v and v == v then Air[k] = math.clamp(v, lim[1], lim[2]) end
+    end
+    for _, k in ipairs(Air.FLAGS) do
+        if type(d[k]) == "boolean" then Air[k] = d[k] end
+    end
+    if type(d.hitAnim) == "string" then Air.hitAnim = d.hitAnim:match("%d+") or "" end
+end
 
 function Air.foeRoot()
     local c = Air.foe and Air.foe.Character
@@ -5594,19 +5617,23 @@ function Air.lag()
     local theirs = mine
     local ok3, p3 = pcall(function() return Air.foe:GetNetworkPing() end)
     if ok3 and type(p3) == "number" and p3 > 0 and p3 < 5 then theirs = p3 end
-    Air.lagV = math.min((mine + theirs) / 2 + 1/60, 1)
+    Air.lagV = math.min((mine + theirs) / 2 + 1/60, 0.3)
     return Air.lagV
 end
 
--- ---------- animations ----------
+-- the same clock on every player's screen, so two of you cruise the same way
+function Air.serverNow()
+    local ok, t = pcall(function() return Workspace:GetServerTimeNow() end)
+    return (ok and type(t) == "number") and t or os.clock()
+end
 
--- The ID you pasted, else your character's own animation from its Animate
--- script (Roblox's, so it plays in any game).
-function Air.track(id, animateName, preferred)
+-- ---------- the getting-hit animation (everyone sees) ----------
+-- The ID you pasted, else your character's own fall animation.
+function Air.track()
     if not animator then return nil end
     if Air.tracksFor ~= animator then Air.tracks, Air.tracksFor = {}, animator end
-    id = tostring(id or ""):match("%d+") or ""
-    local key = (id ~= "") and id or ("@" .. animateName)
+    local id = tostring(Air.hitAnim or ""):match("%d+") or ""
+    local key = (id ~= "") and id or "@fall"
     if Air.tracks[key] then return Air.tracks[key] end
     local anim
     if id ~= "" then
@@ -5614,8 +5641,8 @@ function Air.track(id, animateName, preferred)
         anim.AnimationId = "rbxassetid://" .. id
     else
         local animate = character and character:FindFirstChild("Animate")
-        local folder = animate and animate:FindFirstChild(animateName)
-        anim = folder and (folder:FindFirstChild(preferred) or folder:FindFirstChildOfClass("Animation"))
+        local folder = animate and animate:FindFirstChild("fall")
+        anim = folder and (folder:FindFirstChild("FallAnim") or folder:FindFirstChildOfClass("Animation"))
         if not (anim and anim:IsA("Animation")) then return nil end
     end
     local ok, tr = pcall(function() return animator:LoadAnimation(anim) end)
@@ -5634,57 +5661,23 @@ function Air.stopAnims(fade)
     end
 end
 
--- kind: HIT, KO or WIN
-function Air.play(kind)
-    local t
-    if kind == "HIT" then t = Air.track(Air.hitAnim, "fall", "FallAnim")
-    elseif kind == "KO" then t = Air.track(Air.koAnim, "fall", "FallAnim")
-    else t = Air.track(Air.winAnim, "cheer", "CheerAnim") end
-    if not t then return nil end
-    Air.stopAnims(0.05)
+function Air.playHit()
+    local t = Air.track()
+    if not t then return end
     pcall(function()
-        t.Looped = (kind == "KO")
+        t.Looped = false
         t:Play(0.05)
-        t:AdjustSpeed(1)
     end)
-    return t
-end
-
--- KO pose: hold still on a frame. Your own KO animation holds its last
--- frame; the built-in one holds a moment in, arms flung up.
-function Air.freeze(t, custom)
-    task.spawn(function()
-        local t0 = os.clock()
-        while F.alive and t.IsPlaying and os.clock() - t0 < 4 do
-            local len = t.Length
-            local ready
-            if custom then
-                ready = len > 0 and t.TimePosition >= len - 0.08
-            else
-                ready = os.clock() - t0 >= 0.3
-            end
-            if ready then
-                pcall(function()
-                    t:AdjustSpeed(0)
-                    if custom and len > 0 then t.TimePosition = len - 0.04 end
-                end)
-                return
-            end
-            RunService.Heartbeat:Wait()
-        end
+    Air.hitN = Air.hitN + 1
+    local n, gen = Air.hitN, Air.gen
+    task.delay(0.45, function()
+        if Air.hitN == n and Air.gen == gen then pcall(function() t:Stop(0.2) end) end
     end)
 end
 
--- the jab for this arrow while fighting ("" = the arrow's own pose)
-function Air.jabFor(dir)
-    if not (Air.on and Air.state == "FIGHT" and not Air.ko) then return nil end
-    local id = Air["jab" .. tostring(dir)]
-    return type(id) == "string" and id:match("%d+") or nil
-end
-
--- ---------- on your screen only ----------
-
+-- ---------- on your screen only (no text) ----------
 function Air.flash(pos, col, size)
+    if not Air.flashes then return end
     local p = Instance.new("Part")
     p.Name = "FNFAirFlash"
     p.Shape = Enum.PartType.Ball
@@ -5700,112 +5693,18 @@ function Air.flash(pos, col, size)
     task.delay(0.35, function() pcall(function() p:Destroy() end) end)
 end
 
-function Air.dropHud()
-    if Air.hud and Air.hud.gui then pcall(function() Air.hud.gui:Destroy() end) end
-    Air.hud = nil
+function Air.kick(dir)
+    if not Air.camKick then return end
+    pcall(function() FNFCamera:RegisterDirectionalHit(dir or "UP") end)
 end
 
-function Air.buildHud()
-    Air.dropHud()
-    local old = PlayerGui:FindFirstChild("FNFAirCombat")
-    if old then old:Destroy() end
-    local sg = F.own(Instance.new("ScreenGui"))
-    sg.Name = "FNFAirCombat"; sg.IgnoreGuiInset = true
-    sg.ResetOnSpawn = false; sg.DisplayOrder = F.silZ(136)
-    sg.Parent = PlayerGui
-    local h = { gui = sg }
-
-    local top = Instance.new("Frame")
-    top.Size = UDim2.new(0, 520, 0, 60)
-    top.Position = UDim2.new(0.5, 0, 0, 60)
-    top.AnchorPoint = Vector2.new(0.5, 0)
-    top.BackgroundTransparency = 1
-    top.Parent = sg
-
-    local function text(parent, pos, size, str, ts, align)
-        local l = Instance.new("TextLabel")
-        l.Position, l.Size = pos, size
-        l.BackgroundTransparency = 1
-        l.Font = Enum.Font.GothamBold
-        l.TextSize = ts
-        l.TextColor3 = Air.WHITE
-        l.TextStrokeTransparency = 0.35
-        l.TextXAlignment = align or Enum.TextXAlignment.Center
-        l.Text = str
-        l.Parent = parent
-        return l
-    end
-    local function bar(x, anchorX, col, name)
-        local back = Instance.new("Frame")
-        back.Size = UDim2.new(0, 220, 0, 16)
-        back.Position = UDim2.new(0, x, 0, 22)
-        back.BackgroundColor3 = Color3.fromRGB(20, 18, 28)
-        back.BorderSizePixel = 0
-        back.Parent = top
-        F.uiCorner(back, UDim.new(0, 5))
-        local fill = Instance.new("Frame")
-        fill.Size = UDim2.new(1, 0, 1, 0)
-        fill.AnchorPoint = Vector2.new(anchorX, 0)
-        fill.Position = UDim2.new(anchorX, 0, 0, 0)
-        fill.BackgroundColor3 = col
-        fill.BorderSizePixel = 0
-        fill.Parent = back
-        F.uiCorner(fill, UDim.new(0, 5))
-        local align = (anchorX == 0) and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right
-        text(top, UDim2.new(0, x, 0, 2), UDim2.new(0, 220, 0, 18), name, 13, align)
-        local pips = text(top, UDim2.new(0, x, 0, 40), UDim2.new(0, 220, 0, 16), "", 13, align)
-        return fill, pips
-    end
-    h.meFill, h.mePips = bar(0, 0, Air.PINK, "YOU")
-    h.themFill, h.themPips = bar(300, 1, Air.CYAN, Air.foe and Air.foe.DisplayName or "THEM")
-    h.round = text(top, UDim2.new(0, 220, 0, 18), UDim2.new(0, 80, 0, 24), "R1", 16)
-
-    local banner = text(sg, UDim2.new(0.5, -350, 0.3, 0), UDim2.new(0, 700, 0, 90), "", 56)
-    banner.Font = Enum.Font.GothamBlack
-    banner.TextTransparency, banner.TextStrokeTransparency = 1, 1
-    h.banner = banner
-
-    Air.hud = h
-    Air.hudUpdate()
+-- what's going on, for the tab
+function Air.say(msg)
+    Air.msg = msg or ""
+    if Air.refreshUI then pcall(Air.refreshUI) end
 end
 
-function Air.hudUpdate()
-    local h = Air.hud
-    if not (h and h.gui and h.gui.Parent) then return end
-    local ti = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-    TweenService:Create(h.meFill, ti, { Size = UDim2.new(math.clamp(Air.hpMe, 0, 1), 0, 1, 0) }):Play()
-    TweenService:Create(h.themFill, ti, { Size = UDim2.new(math.clamp(Air.hpThem, 0, 1), 0, 1, 0) }):Play()
-    local need = math.ceil(Air.rounds / 2)
-    local function pips(wins)
-        local s = ""
-        for i = 1, need do s = s .. ((i <= wins) and "● " or "○ ") end
-        return s
-    end
-    h.mePips.Text = pips(Air.winsMe)
-    h.themPips.Text = pips(Air.winsThem)
-    h.round.Text = "R" .. Air.round
-end
-
-function Air.banner(str, col, secs)
-    local h = Air.hud
-    if not (h and h.banner and h.banner.Parent) then return end
-    local b = h.banner
-    Air.bannerN = Air.bannerN + 1
-    local n = Air.bannerN
-    b.Text = str
-    b.TextColor3 = col or Air.WHITE
-    b.TextTransparency, b.TextStrokeTransparency = 0, 0.2
-    b.TextSize = 72
-    TweenService:Create(b, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-        { TextSize = 56 }):Play()
-    task.delay(secs or 1, function()
-        if Air.bannerN ~= n or not b.Parent then return end
-        TweenService:Create(b, TweenInfo.new(0.3), { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
-    end)
-end
-
--- ---------- their notes ----------
-
+-- ---------- their poses ----------
 function Air.unbindFoe()
     for _, k in ipairs({ "foeConn", "foeCharConn" }) do
         if Air[k] then
@@ -5823,11 +5722,11 @@ function Air.bindFoe()
         task.spawn(function()
             local hum = char and char:WaitForChild("Humanoid", 8)
             local anr = hum and (hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 5))
-            if not anr or Air.foe ~= foe then return end
+            if not anr or Air.foe ~= foe or not Air.on then return end
             if Air.foeConn then Air.foeConn:Disconnect() end
             Air.foeConn = F.own(anr.AnimationPlayed:Connect(function(tr)
                 local ok, err = pcall(Air.onTheirPose, tr)
-                if not ok then F.log("air combat: " .. tostring(err)) end
+                if not ok then F.log("aerial fight: " .. tostring(err)) end
             end))
         end)
     end
@@ -5835,436 +5734,256 @@ function Air.bindFoe()
     Air.foeCharConn = F.own(foe.CharacterAdded:Connect(bind))
 end
 
--- which arrow that pose of theirs is (Copy.dirOf: calibrated, else your binds)
-function Air.theirDir(id)
-    return Copy.dirOf(Air.foe, id)
-end
-
--- an arrow it can't tell clashes on timing alone
-function Air.sameNote(a, b)
-    if not Air.sameArrow or a == nil or b == nil then return true end
-    return a == b
-end
-
-function Air.startTeach()
-    local foe = Fly.who()
-    if not foe then
-        F.notify("Pick who you fly with first (FLY WITH, top of the FLY tab)", "warn")
-        return
-    end
-    if not Air.on then
-        Air.foe = foe
-        Air.bindFoe()        -- something has to watch their poses while they calibrate
-    end
-    Copy.calibrate(foe)
-end
-
+-- one of their poses: when they actually hit it, as near as can be told
 function Air.onTheirPose(track)
+    if not Air.on then return end
     local id = Copy.idOf(track)
     if not id or not Copy.isPose(Air.foe, track, id) then return end
-    if Copy.calibStep(Air.foe, track, id) then return end     -- calibrating poses don't hit you
-
-    if not Air.on or Air.state ~= "FIGHT" then return end
+    if Copy.calib and Copy.calib.plr == Air.foe then return end     -- calibrating for COPY
     local now = os.clock()
-    local their = { t = now - Air.lag(), dir = Air.theirDir(id), done = false }
-
-    -- your note on the same arrow at the same moment: CLASH
-    for _, m in ipairs(Air.mine) do
-        if not m.used and Air.sameNote(m.dir, their.dir) and math.abs(m.t - their.t) <= Air.clashWindow then
-            m.used = true
-            Air.hpThem = math.min(1, Air.hpThem + m.dmg)    -- your jab didn't land after all
-            Air.clash()
-            return
-        end
-    end
-
-    table.insert(Air.theirs, their)
-    while #Air.theirs > 0 and now - Air.theirs[1].t > 2 do table.remove(Air.theirs, 1) end
-    -- wait out the clash window in case your matching note is still coming
-    local gen = Air.gen
-    task.delay(math.max(0, their.t + Air.clashWindow - now), function()
-        if Air.gen ~= gen or their.done or Air.state ~= "FIGHT" then return end
-        their.done = true
-        Air.getHit()
-    end)
+    table.insert(Air.theirs, now - Air.lag())
+    while #Air.theirs > 0 and now - Air.theirs[1] > 3 do table.remove(Air.theirs, 1) end
 end
 
--- ---------- your notes ----------
+-- did they hit a pose within the window of the moment you reached them?
+function Air.theyHit(at)
+    for _, t in ipairs(Air.theirs) do
+        if math.abs(t - at) <= Air.window then return true end
+    end
+    return false
+end
 
+-- ---------- your poses ----------
+-- Only the first pose of each charge counts: too early is a miss too,
+-- so mashing doesn't work.
 function Air.onPress(dir)
-    if not Air.on or Air.state ~= "FIGHT" or Air.ko then return end
-    local now = os.clock()
-    -- their note on the same arrow at the same moment: CLASH
-    for _, th in ipairs(Air.theirs) do
-        if not th.done and Air.sameNote(dir, th.dir) and math.abs(now - th.t) <= Air.clashWindow then
-            th.done = true
-            Air.clash()
-            return
-        end
+    if not Air.on then return end
+    local ph = Air.phase
+    if (ph == "CHARGE" or ph == "IMPACT") and not Air.press then
+        Air.press = { t = os.clock(), dir = dir }
     end
-    local dmg = math.min(Air.damage / 100, Air.hpThem)
-    Air.hpThem = Air.hpThem - dmg
-    table.insert(Air.mine, { t = now, dir = dir, dmg = dmg, used = false })
-    while #Air.mine > 0 and now - Air.mine[1].t > 2 do table.remove(Air.mine, 1) end
-    Air.jab(dir)
-    Air.hudUpdate()
-    if Air.hpThem <= 0.0001 then Air.roundOver(true) end
-end
-
--- A jab: dash a few studs at them (40 studs a second at most), then back.
--- The arrow leans it a little: LEFT / RIGHT from that side, UP high, DOWN low.
-function Air.jab(dir)
-    local root, fr = Fly.root, Air.foeRoot()
-    if not (root and fr) then return end
-    local to = fr.Position - root.Position
-    local dist = to.Magnitude
-    if dist < 0.5 then return end
-    local reach = math.min(Air.dashDist, math.max(dist - 3, 0))     -- stop short of them
-    local _, right = Fly.frame()
-    local side = Air.ZERO
-    if dir == "LEFT" then side = -right
-    elseif dir == "RIGHT" then side = right
-    elseif dir == "UP" then side = Fly.UP
-    elseif dir == "DOWN" then side = -Fly.UP end
-    local vec = to.Unit * reach + side * 0.8
-    local len = vec.Magnitude
-    if len < 0.05 then return end
-    Air.dash = {
-        t0 = os.clock(), vec = vec,
-        out = math.max(len / 40, 0.06),
-        hold = 0.06,
-        back = math.max(0.22, 1.5 * len / 40),
-    }
-end
-
--- ---------- getting hit ----------
-
-function Air.getHit()
-    if not Air.on or Air.state ~= "FIGHT" or Air.ko then return end
-    Air.hpMe = math.max(0, Air.hpMe - Air.damage / 100)
-    Air.knockback()
-    Air.hudUpdate()
-    if Air.hpMe <= 0.0001 then Air.roundOver(false) end
-end
-
-function Air.knockback()
-    local root, fr = Fly.root, Air.foeRoot()
-    Air.dash = nil
-    if root and fr then
-        local away = root.Position - fr.Position
-        away = (away.Magnitude > 0.1) and away.Unit or -root.CFrame.LookVector
-        away = (away + Vector3.new(0, 0.25, 0)).Unit
-        -- the push fades at rate 6, so it carries you knock studs in all
-        Air.kbVel = Air.kbVel + away * (Air.knock * 6)
-        if Air.kbVel.Magnitude > 40 then Air.kbVel = Air.kbVel.Unit * 40 end
-        Air.flash(root.Position - away * 1.2, Air.RED, 3)
-    end
-    Air.tiltKick = math.min(Air.tiltKick + 0.55, 0.9)
-    local t = Air.play("HIT")
-    if t then
-        Air.hitN = Air.hitN + 1
-        local n, gen = Air.hitN, Air.gen
-        task.delay(0.45, function()
-            if Air.hitN == n and Air.gen == gen and not Air.ko then
-                pcall(function() t:Stop(0.2) end)
-            end
-        end)
-    end
-end
-
--- ---------- clash ----------
-
-function Air.clash()
-    local root, fr = Fly.root, Air.foeRoot()
-    Air.dash = nil
-    Air.banner("CLASH!", Air.GOLD, 0.7)
-    pcall(function() FNFCamera:DoubleNoteZoom(1) end)
-    if root and fr then
-        Air.flash((root.Position + fr.Position) / 2, Color3.fromRGB(255, 240, 150), 7)
-        local away = root.Position - fr.Position
-        if away.Magnitude > 0.1 then Air.kbVel = away.Unit * 18 end    -- knocked apart a little
-    end
-    Air.tiltKick = 0.35
-    Air.hudUpdate()
-    local gen = Air.gen
-    task.delay(0.22, function()
-        if Air.gen ~= gen or not Air.on or Air.ko then return end
-        Air.teleport()
-    end)
-end
-
--- Somewhere else around them mid-air, at most tpDist studs from where you
--- are. Stops 2 studs short of anything in the way, so never into a wall.
-function Air.teleport()
-    local root, fr = Fly.root, Air.foeRoot()
-    if not (root and fr and Fly.home) then return end
-    local from = root.Position
-    local rel = from - fr.Position
-    local flat = Vector3.new(rel.X, 0, rel.Z)
-    local d = math.clamp(flat.Magnitude, 6, 14)
-    flat = (flat.Magnitude > 0.1) and flat.Unit or Vector3.new(0, 0, 1)
-    local turn = math.rad(math.random(60, 150)) * ((math.random() < 0.5) and -1 or 1)
-    local around = CFrame.Angles(0, turn, 0) * flat
-    local spot = fr.Position + around * d
-    local goal = Vector3.new(spot.X, from.Y + math.random() * 5 - 1, spot.Z)
-    local move = goal - from
-    if move.Magnitude > Air.tpDist then
-        goal = from + move.Unit * Air.tpDist
-        move = goal - from
-    end
-    if move.Magnitude < 0.5 then return end
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { character, Air.foe.Character }
-    pcall(function() params.RespectCanCollide = true end)
-    local hit = Workspace:Raycast(from, move, params)
-    if hit then goal = from + move.Unit * math.max(0, (hit.Position - from).Magnitude - 2) end
-
-    Air.flash(from, Air.CYAN, 5)
-    root.CFrame = CFrame.new(goal) * root.CFrame.Rotation
-    root.AssemblyLinearVelocity = Air.ZERO
-    Fly.home, Fly.pos = goal, goal
-    Air.kbVel, Air.off = Air.ZERO, Air.ZERO
-    Air.flash(goal, Air.CYAN, 5)
-end
-
--- ---------- rounds ----------
-
-function Air.setState(s)
-    Air.state = s
-    if Air.refreshUI then Air.refreshUI() end
-end
-
-function Air.newRound()
-    Air.hpMe, Air.hpThem = 1, 1
-    Air.ko, Air.dash, Air.drop = false, nil, nil
-    Air.mine, Air.theirs = {}, {}
-    Air.setState("INTRO")
-    Air.hudUpdate()
-    Air.banner("ROUND " .. Air.round, Air.WHITE, 0.9)
-    local gen, round = Air.gen, Air.round
-    task.delay(1.1, function()
-        if Air.gen ~= gen or Air.state ~= "INTRO" or Air.round ~= round then return end
-        Air.setState("FIGHT")
-        Air.banner("FIGHT!", Air.PINK, 0.6)
-    end)
-end
-
-function Air.roundOver(iWon)
-    Air.setState("KO")
-    Air.dash = nil
-    if iWon then Air.winsMe = Air.winsMe + 1 else Air.winsThem = Air.winsThem + 1 end
-    local need = math.ceil(Air.rounds / 2)
-    local matchOver = Air.winsMe >= need or Air.winsThem >= need
-    Air.hudUpdate()
-    local gen = Air.gen
-
-    if iWon then
-        Air.banner("K.O.!", Air.GOLD, 1.2)
-        local t = Air.play("WIN")
-        task.delay(1.6, function()
-            if Air.gen ~= gen then return end
-            pcall(function() if t then t:Stop(0.3) end end)
-            if matchOver then
-                Air.finish(true)
-            else
-                Air.round = Air.round + 1
-                Air.newRound()
-            end
-        end)
-        return
-    end
-
-    -- you're knocked out: KO pose, hanging there mid-air
-    Air.banner("K.O.", Air.RED, 1.2)
-    Air.ko = true
-    local t = Air.play("KO")
-    if t then Air.freeze(t, (Air.koAnim or "") ~= "") end
-    task.delay(Air.koHold, function()
-        if Air.gen ~= gen then return end
-        if matchOver then
-            Air.finish(false)        -- then you fall
-            return
-        end
-        -- not the last round: drop a few studs, catch yourself, go again
-        Air.drop = os.clock() + 0.45
-        task.delay(0.8, function()
-            if Air.gen ~= gen then return end
-            Air.drop, Air.ko = nil, false
-            Air.stopAnims(0.25)
-            Air.round = Air.round + 1
-            Air.newRound()
-        end)
-    end)
-end
-
-function Air.finish(iWon)
-    local name = Air.foe and Air.foe.DisplayName or "them"
-    Air.banner(iWon and "YOU WIN" or "YOU LOSE", iWon and Air.GOLD or Air.RED, 2.2)
-    local hud = Air.hud
-    task.delay(2.6, function() if Air.hud == hud then Air.dropHud() end end)
-    if iWon then
-        Air.stop(nil, true)
-        F.notify("You beat " .. name .. " in the air", "success")
-    else
-        Air.falling = true          -- keep the KO pose through the fall
-        Air.stop(nil, true)
-        Fly.stop(name .. " knocked you out", true)
-    end
-end
-
--- KNOCKED OUT: no fly force, so you fall lying back like a dead weight.
--- Once you've landed you lie there a moment, then get up.
-function Air.limpFall(hum, root, savedAuto)
-    if not (hum and hum.Parent and root and root.Parent and hum.Health > 0) then
-        Air.falling = false
-        return false
-    end
-    Air.falling = true
-    local look = root.CFrame.LookVector
-    local flat = Vector3.new(look.X, 0, look.Z)
-    flat = (flat.Magnitude > 1e-3) and flat.Unit or Vector3.new(0, 0, -1)
-    local lying = CFrame.lookAt(Air.ZERO, flat) * CFrame.Angles(1.35, 0, 0)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { root.Parent }
-    task.spawn(function()
-        local t0, landedAt = os.clock(), nil
-        while F.alive and not Fly.enabled and hum.Parent and root.Parent and hum.Health > 0 do
-            hum.PlatformStand = true
-            local now = os.clock()
-            if not landedAt then
-                root.CFrame = CFrame.new(root.Position) * lying
-                root.AssemblyAngularVelocity = Air.ZERO
-                local hit = Workspace:Raycast(root.Position, Vector3.new(0, -4, 0), params)
-                if (hit and root.AssemblyLinearVelocity.Y > -2) or now - t0 > 6 then landedAt = now end
-            elseif now - landedAt > 1.2 then
-                break
-            end
-            RunService.Heartbeat:Wait()
-        end
-        Air.falling = false
-        Air.stopAnims(0.3)
-        if Fly.enabled then
-            Fly.savedAuto = savedAuto    -- flying again: landing later gives your turning back
-            return
-        end
-        if not (hum.Parent and root.Parent) then return end
-        pcall(function()
-            hum.PlatformStand = false
-            if savedAuto ~= nil then hum.AutoRotate = savedAuto end
-            local p = root.Position + Vector3.new(0, 1.5, 0)
-            root.CFrame = CFrame.lookAt(p, p + flat)
-            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-        end)
-    end)
-    return true
 end
 
 -- ---------- start / stop ----------
+function Air.setPhase(p, now)
+    Air.phase, Air.phaseT = p, now or os.clock()
+end
 
 function Air.start()
     if Air.on then return end
     local foe = Fly.who()
     if not foe or not foe.Parent then
-        F.notify("Pick who you fly with first (FLY WITH, top of the FLY tab)", "warn")
+        Air.say("pick who you fly with first (FLY WITH, top of this tab)")
         return
     end
-    if not Fly.enabled and not Fly.start() then return end
+    if not Fly.enabled then
+        Air.starting = true
+        local ok = Fly.start()
+        Air.starting = false
+        if not ok then
+            Air.say("couldn't take off: no character to fly with")
+            return
+        end
+    end
     Air.foe = foe
     Air.gen = Air.gen + 1
     Air.on = true
-    Air.round, Air.winsMe, Air.winsThem = 1, 0, 0
-    Air.off, Air.kbVel, Air.tilt, Air.tiltKick = Air.ZERO, Air.ZERO, 0, 0
+    Air.setPhase("SPACE")
+    Air.arrive, Air.press, Air.theirs = nil, nil, {}
+    Air.tilt, Air.tiltKick = 0, 0
+    Air.backing, Air.knockDir, Air.knockLeft = true, nil, 0
+    if Fly.home then
+        -- your poses don't move you while you fight: any pose move left is your spot now
+        Fly.home = Fly.home + Fly.retOff
+        Fly.retOff = Fly.ZERO
+    end
+    Air.stats = { onTime = 0, missed = 0, clashes = 0 }
+    Air.last = ""
     Air.lagT = 0
     Air.bindFoe()
-    Air.buildHud()
-    Air.newRound()
-    F.notify("Air combat with " .. foe.DisplayName .. " — your notes are jabs", "success")
+    Air.say("fighting " .. foe.DisplayName)
 end
 
-function Air.stop(reason, keepHud)
+function Air.stop(reason)
     if not Air.on then return end
     Air.on = false
     Air.gen = Air.gen + 1
-    Air.state = "OFF"
+    Air.phase = "OFF"
     Air.unbindFoe()
-    Air.off, Air.kbVel, Air.dash, Air.drop = Air.ZERO, Air.ZERO, nil, nil
-    Air.tilt, Air.tiltKick, Air.ko = 0, 0, false
-    Air.mine, Air.theirs = {}, {}
-    if not Air.falling then Air.stopAnims(0.2) end
-    if not keepHud then Air.dropHud() end
-    if Air.refreshUI then Air.refreshUI() end
-    if reason then F.notify("Air combat over — " .. reason, "info") end
+    Air.arrive, Air.press, Air.theirs = nil, nil, {}
+    Air.tilt, Air.tiltKick = 0, 0
+    Air.stopAnims(0.2)
+    Air.say(reason and ("stopped: " .. reason) or "stopped")
 end
 
 function Air.toggle()
-    if Air.on then Air.stop("you stopped it") else Air.start() end
+    if Air.on then Air.stop() else Air.start() end
+end
+
+-- ---------- the way AUTO CRUISE carries you ----------
+-- A course both of you work out the same: sideways to the line between
+-- you (seen from whichever of you joined Roblox first), curving at the
+-- same rate on the same clock. Two of you cruising go the same way.
+function Air.heading(myPos, theirPos)
+    local a, b = myPos, theirPos
+    local me = LocalPlayer and LocalPlayer.UserId or 0
+    if Air.foe and Air.foe.UserId < me then a, b = b, a end
+    local line = Vector3.new(b.X - a.X, 0, b.Z - a.Z)
+    if line.Magnitude < 0.1 then return Air.ZERO end
+    local side = line.Unit:Cross(Air.UP)
+    local turn = math.rad(Air.cruiseTurn) * Air.serverNow()
+    return CFrame.fromAxisAngle(Air.UP, turn % (2 * math.pi)) * side
 end
 
 -- ---------- every frame, from Fly.step ----------
-
+-- How far your spot moves this frame (Fly.step caps everything at 40).
+-- Only your own moves: you back off after your own charge, on your own
+-- clock, and never move away because of anything they do.
 function Air.step(dt, now)
     if not (Air.foe and Air.foe.Parent) then
         Air.stop("your opponent left")
-        return
+        return Air.ZERO
     end
     if Fly.who() ~= Air.foe then
         Air.stop("you picked someone else to fly with")
-        return
+        return Air.ZERO
     end
-    -- knockback: a push that fades
-    if Air.kbVel.Magnitude > 0.05 then
-        Fly.home = Fly.home + Air.kbVel * dt
-        Air.kbVel = Air.kbVel * math.exp(-6 * dt)
-    else
-        Air.kbVel = Air.ZERO
-    end
-    -- KO drop between rounds
-    if Air.drop and now < Air.drop then
-        Fly.home = Fly.home - Vector3.new(0, 14 * dt, 0)
-    end
-
     local fr = Air.foeRoot()
-    if fr and not Air.ko then
-        local rel = Fly.home - fr.Position
-        if Air.circle then
-            rel = CFrame.Angles(0, math.rad(Air.circleSpeed) * dt, 0) * rel
-            Fly.home = fr.Position + rel
+    local home = Fly.home
+    if not (fr and home) then return Air.ZERO end
+    local rel = home - fr.Position
+    local d = rel.Magnitude
+    local away = (d > 0.05) and (rel / d) or -Fly.rot.LookVector
+    local ph, t = Air.phase, now - Air.phaseT
+    local radial = 0           -- studs further from them this frame (less than 0: closer)
+    local extra = Air.ZERO
+    local function closeIn(to, speed)
+        return -math.min(speed * dt, math.max(0, d - to))
+    end
+
+    if ph == "SPACE" and t >= Air.gap then
+        Air.setPhase("CHARGE", now)
+        Air.press, Air.arrive = nil, nil
+        ph, t = "CHARGE", 0
+    end
+    if ph == "CHARGE" and (d <= Air.contact + 0.05 or t > Air.fightDist / Air.chargeSpeed + 1) then
+        Air.arrive = now                   -- the moment to hit a pose
+        Air.setPhase("IMPACT", now)
+        ph, t = "IMPACT", 0
+        Air.flash(fr.Position + away * (Air.contact * 0.5), Air.CYAN, 2)
+    end
+    if ph == "IMPACT" then
+        local p = Air.press
+        local onTime = p and math.abs(p.t - Air.arrive) <= Air.window
+        local mid = fr.Position + away * (Air.contact * 0.5)
+        if p and not onTime then
+            Air.miss(now, away, mid, (p.t < Air.arrive) and "too early" or "too late")
+        elseif not p and now > Air.arrive + Air.window then
+            Air.miss(now, away, mid, "no pose")
+        elseif onTime and Air.theyHit(Air.arrive) then
+            Air.clash(now, mid)
+        elseif onTime and now >= math.max(p.t, Air.arrive) + Air.lag() then
+            -- their pose would have reached you by now: your hit lands
+            Air.stats.onTime = Air.stats.onTime + 1
+            local early = Air.arrive - p.t
+            Air.last = (math.abs(early) < 0.02) and "on time: perfect"
+                or string.format("on time: %.2f s %s", math.abs(early), (early > 0) and "early" or "late")
+            Air.flash(mid, Color3.new(1, 1, 1), 3)
+            Air.kick(p.dir)
+            Air.setPhase("SPACE", now)
+            Air.backing = true
+            Air.say("fighting " .. Air.foe.DisplayName)
         end
-        local d = rel.Magnitude
-        if Air.keepClose and d > Air.maxDist then
-            Fly.home = Fly.home - rel.Unit * math.min(d - Air.maxDist, 20 * dt)
-        elseif d < 4 and d > 0.01 then
-            Fly.home = Fly.home + rel.Unit * math.min(4 - d, 10 * dt)    -- don't end up inside them
+        ph, t = Air.phase, now - Air.phaseT
+    end
+
+    if ph == "CHARGE" or ph == "IMPACT" then
+        radial = closeIn(Air.contact, Air.chargeSpeed)
+    elseif ph == "CLASH" then
+        radial = closeIn(Air.contact, Air.chargeSpeed)
+        if t >= Air.clashTime then
+            Air.setPhase("SPACE", now)
+            Air.backing = true
+            Air.say("fighting " .. Air.foe.DisplayName)
+        end
+    elseif ph == "KNOCK" then
+        -- thrown straight back the way you came, KNOCKBACK studs
+        local s = math.min(Air.knockSpeed * dt, Air.knockLeft)
+        Air.knockLeft = Air.knockLeft - s
+        extra = (Air.knockDir or away) * s
+        if Air.knockLeft <= 1e-3 or t > Air.knock / Air.knockSpeed + 0.5 then
+            Air.setPhase("SPACE", now)
+            Air.backing = true
+        end
+    elseif ph == "SPACE" then
+        if Air.backing then
+            -- out (or in) to fighting distance after your own charge
+            radial = math.clamp(Air.fightDist - d, -Air.backSpeed * dt, Air.backSpeed * dt)
+            if math.abs(Air.fightDist - d) < 0.2 then Air.backing = false end
+        elseif d > Air.fightDist + 2 then
+            radial = closeIn(Air.fightDist, Air.backSpeed)      -- they drifted off: close in again
         end
     end
 
-    -- the jab's dash out and back
-    local dsh = Air.dash
-    if dsh then
-        local e = now - dsh.t0
-        local f
-        if e < dsh.out then
-            f = e / dsh.out
-        elseif e < dsh.out + dsh.hold then
-            f = 1
-        elseif e < dsh.out + dsh.hold + dsh.back then
-            local a = (e - dsh.out - dsh.hold) / dsh.back
-            f = 1 - a * a * (3 - 2 * a)
-        else
-            f = 0
-            Air.dash = nil
-        end
-        Air.off = dsh.vec * f
-    else
-        Air.off = Air.ZERO
+    local move = away * radial + extra
+    if Air.cruise and Air.cruiseSpeed > 0 then
+        local h = Air.heading(home, fr.Position)
+        -- If they don't cruise with you, the course mustn't drag you off from
+        -- them, or into them: you circle them instead. (Cruising together,
+        -- you stay the same distance apart and none of this kicks in.)
+        local out = h:Dot(away)
+        local closest = (ph == "SPACE" or ph == "KNOCK") and (Air.fightDist - 1) or Air.contact
+        if (out > 0 and d > Air.fightDist + 2) or (out < 0 and d < closest) then h = h - away * out end
+        move = move + h * (Air.cruiseSpeed * dt)
     end
 
-    -- leaning back: a kick when you're hit, all the way back when you're KO'd
+    -- leaning: forward into a charge, thrown back by a knock
     Air.tiltKick = Air.tiltKick * math.exp(-5 * dt)
-    local want = (Air.ko and 1.35 or 0) + Air.tiltKick
-    Air.tilt = Air.tilt + (want - Air.tilt) * (1 - math.exp(-10 * dt))
+    local lean = ((Air.phase == "CHARGE") and -0.3 or 0) + Air.tiltKick
+    Air.tilt = Air.tilt + (lean - Air.tilt) * (1 - math.exp(-10 * dt))
+    return move
+end
+
+function Air.miss(now, away, mid, why)
+    Air.stats.missed = Air.stats.missed + 1
+    Air.last = "missed: " .. why
+    Air.knockDir, Air.knockLeft = away, Air.knock
+    Air.setPhase("KNOCK", now)
+    Air.tiltKick = math.min(Air.tiltKick + 0.55, 0.9)
+    Air.flash(mid, Air.RED, 3)
+    Air.playHit()
+    Air.say("knocked back")
+end
+
+function Air.clash(now, mid)
+    Air.stats.clashes = Air.stats.clashes + 1
+    Air.last = "CLASH: you both hit at once"
+    Air.setPhase("CLASH", now)
+    Air.flash(mid, Air.GOLD, 6)
+    if Air.camKick then pcall(function() FNFCamera:DoubleNoteZoom(1) end) end
+    Air.say("CLASH with " .. Air.foe.DisplayName)
+end
+
+-- A clash vibrates you in the air (everyone sees). Called every frame
+-- from Fly.step after it turns you; the shake never moves you faster
+-- than what's left of 40 studs a second.
+function Air.vibrate(root, rot, dt, now)
+    local amt = (Air.on and Air.phase == "CLASH") and (Air.shake / 100) or 0
+    local want = Air.ZERO
+    local w = 2 * math.pi * 13
+    if amt > 0 then
+        want = Vector3.new(math.sin(now * w), 0.6 * math.sin(now * w * 1.31 + 1.7), math.sin(now * w * 0.87 + 3.1))
+            * (0.28 * amt)
+    end
+    local step = want - Air.jit
+    local room = math.max(0, Air.MAX - root.AssemblyLinearVelocity.Magnitude) * dt
+    if step.Magnitude > room then step = (room > 0) and step.Unit * room or Air.ZERO end
+    Air.jit = Air.jit + step
+    local cf = CFrame.new(root.Position + step) * rot
+    if amt > 0 then
+        cf = cf * CFrame.Angles(0.07 * amt * math.sin(now * w * 1.13), 0, 0.07 * amt * math.sin(now * w * 0.91 + 1))
+    end
+    root.CFrame = cf
 end
 
 -- ============================================================
@@ -8311,24 +8030,19 @@ end
 -- ============================================================
 -- copied: COPY ARROWS pressed it for you because they hit that arrow. It
 -- poses you and moves you like your own press, but it isn't your note: no
--- heal request, no hit on your opponent, no AIR COMBAT jab, and it doesn't
+-- heal request, no hit on your opponent, no AERIAL FIGHT pose, and it doesn't
 -- count toward your notes, health or BPM.
 function F.notePress(row, copied)
     Chars.sing(row.dir)
-    local jabId = (not copied) and Air.jabFor(row.dir) or nil     -- AIR COMBAT: this arrow's jab, if you set one
-    if not jabId and cutterEnabled and (F.cutterSliceId(row.dir) or "") ~= "" then
+    if cutterEnabled and (F.cutterSliceId(row.dir) or "") ~= "" then
         F.cutterPlaySlice(row.dir)
     else
         if Hold.track then Hold.clear(false) end
         for _, track in pairs(animTracks) do
             if track.IsPlaying then track:Stop(0) end
         end
-        if jabId then
-            F.playAnim(row.key, jabId, 1, false)
-        else
-            local chosenId = F.rollBindingAnimId(row)
-            F.playAnim(row.key, chosenId, row.speedMult, row.holdLoop)
-        end
+        local chosenId = F.rollBindingAnimId(row)
+        F.playAnim(row.key, chosenId, row.speedMult, row.holdLoop)
     end
     -- the arms go out with the pose, further the faster you're posing
     Arms.onPress(row.dir)
@@ -11420,8 +11134,7 @@ end
 --  your arms and face, and your FLY move that way while you're flying.
 --  The script has to know which of their poses is which arrow. Poses
 --  that match your own binds it knows already; the rest you CALIBRATE
---  (they hit LEFT, DOWN, UP, RIGHT once each). AIR COMBAT uses the same
---  calibration to tell which arrow they hit.
+--  (they hit LEFT, DOWN, UP, RIGHT once each).
 -- ============================================================
 
 -- A pose they hit, not their walk, fall or emotes (their Animate script's)
@@ -11505,8 +11218,7 @@ function Copy.calibrate(plr)
 end
 
 -- While calibrating them, their next different poses are LEFT, DOWN, UP,
--- RIGHT in turn. True when it took this pose (so it isn't copied, and in
--- AIR COMBAT doesn't hit you).
+-- RIGHT in turn. True when it took this pose (so it isn't copied).
 function Copy.calibStep(plr, track, id)
     local c = Copy.calib
     if not c or not plr or c.plr ~= plr then return false end
@@ -13516,9 +13228,6 @@ function F.onInput(input, gameProcessed)
 
         -- Dodge: plays the animation, nothing else
         if kn == Pose.dodgeKey then F.playDodge() end
-
-        -- Recreations: perform / stop
-        if F.Rec.key ~= "" and kn == F.Rec.key and not F.Rec.rebinding then F.Rec.toggle() end
 
         -- Intro / preset / cheat-sheet hotkeys
         Keys.handle(kn)
@@ -15744,7 +15453,7 @@ function SpacingSystem:_busy()
     local me = self.A.root
     local hum = self.A.char and self.A.char:FindFirstChildOfClass("Humanoid")
     if not me or not me.Parent or not hum or hum.Health <= 0 or me.Anchored or hum.Sit or hum.PlatformStand
-        or Fly.enabled or Fall.on or Ride.enabled or me.AssemblyRootPart ~= me or (F.Rec and F.Rec.on) then
+        or Fly.enabled or Fall.on or Ride.enabled or me.AssemblyRootPart ~= me then
         return true
     end
     return hum.MoveDirection.Magnitude > 0.1 and hum.WalkSpeed > 0.5
@@ -16235,1077 +15944,6 @@ function F.buildTab_Arms(pages)
 end
 
 -- ============================================================
---  RECREATIONS — fights from FNF, performed with your character
---  A disc holds sections (one for each video it was made from).
---  Each section is a beat chart: one letter for every beat of the
---  song, each letter one exchange of the fight. Both sides read
---  the same letter, so two of you on opposite sides fight each
---  other. Press PERFORM, start the music on GO, and you fight
---  along with it.
---    EVERYONE SEES: your moves (your character really moves: 40
---      studs a second at most, and walls, ledges and your
---      opponent stop it) and your arrow poses (each fight move
---      strikes one of your notes, like pressing it).
---    ONLY YOU SEE (and your recordings): the fighting poses bent
---      onto your joints, and the afterimages.
---  Nothing of anyone else's is moved.
--- ============================================================
-F.Rec = {
-    -- settings
-    role      = "BF",     -- "BF" or "MATT": the side you play
-    speed     = 40,       -- studs a second at most (never over 40)
-    size      = 100,      -- % of every move's distance
-    area      = 12,       -- studs you may get from where you started
-    face      = true,     -- keep turning to face your opponent
-    countdown = 3,        -- seconds from PERFORM to the music starting
-    offset    = 0,        -- seconds: + plays the moves sooner, - later
-    poses     = true,     -- fighting poses on your joints (only you see)
-    ghosts    = true,     -- afterimages on dashes (only you see)
-    camHits   = true,     -- your camera nudges on hits (the CAM tab's nudge)
-    arrows    = true,     -- moves strike your arrow poses (everyone sees)
-    nextSong  = false,    -- go straight on into the next section
-    key       = "",       -- perform / stop key ("" = none)
-    disc      = 1,
-    song      = 1,
-    fromPart  = 1,
-    -- which of your poses each kind of move strikes
-    map = {
-        JAB = "LEFT", CROSS = "RIGHT", HOOK = "RIGHT", UPPER = "UP", DUCK = "DOWN", DODGE = "DOWN",
-        JUMP = "UP", HIT = "NONE", DOWN = "FALL", TAUNT = "UP", KICK = "RIGHT", BLOCK = "NONE",
-    },
-    MAP_ORDER = { "JAB", "CROSS", "HOOK", "UPPER", "DUCK", "DODGE", "JUMP", "HIT", "DOWN", "TAUNT", "KICK", "BLOCK" },
-    MAP_CHOICES = { "LEFT", "DOWN", "UP", "RIGHT", "DODGE", "FALL", "NONE" },
-    CYAN = Color3.fromRGB(90, 200, 255), ORANGE = Color3.fromRGB(255, 150, 60),
-    MAX = 40,
-
-    -- live
-    on = false, phase = "OFF", status = "", t0 = 0, startAt = 0, nextBeat = 0, endT = 0,
-    cx = 0, cz = 0, hx = 0, hz = 0, side = 1, alt = false, turnSign = 1,
-    move = nil, lastCode = ".", down = false, downBeat = 0, stuck = false,
-    fwd0 = nil, yaw = nil, held = nil, heldTrack = nil, own = {}, ownFor = nil,
-    pose = nil, poseFrom = nil, poseW = 1, poseMix = 1, alpha = 0, wrote = {},
-    rigJ = nil, rigFor = nil, ghostFolder = nil, ghostsAlive = 0,
-    conn = nil, poseConn = nil, sg = nil, cdLabel = nil, refreshUI = nil, ui = nil,
-}
-
--- what each letter of a chart does: { your move as BOYFRIEND, your move as MATT }
-F.Rec.CODES = {
-    ["."] = { "GUARD", "GUARD" }, ["_"] = { "IDLE", "IDLE" },
-    [">"] = { "STEPIN", "STEPIN" }, ["<"] = { "STEPOUT", "STEPOUT" },
-    D = { "DODGE_BACK", "JAB" }, L = { "DODGE_LEFT", "HOOK_L" }, R = { "DODGE_RIGHT", "HOOK_R" },
-    U = { "DUCK", "CROSS_HIGH" }, J = { "JUMP", "SWEEP" }, C = { "COUNTER", "HIT" },
-    P = { "JAB", "HIT_SMALL" }, F = { "FEINT", "FLINCH" }, S = { "SHIELD_BREAK", "BLOCK_BREAK" },
-    H = { "HIT", "CROSS" }, K = { "KNOCKDOWN", "UPPERCUT" }, X = { "UPPERCUT", "KNOCKDOWN" },
-    G = { "GETUP", "GETUP" }, ["8"] = { "LOOP", "DIZZY" }, Z = { "ZIP", "HIT_TURN" },
-    O = { "DODGE_BACK", "DASH_IN" }, T = { "TAUNT", "TAUNT" }, Q = { "BRACE", "CHARGE" },
-    B = { "JUMP_BACK", "BIG_PUNCH" }, f = { "FLURRY", "FLURRY" }, k = { "KICK", "HIT" },
-    ["~"] = { "HOP_SIDE", "SHOOT" },
-}
-
--- Every move, in beats from the beat it lands on. Distances are studs
--- (x toward your opponent, z to your right), from your spot.
---   pose:   the fighting pose, or { { at, pose, weight } ... }
---   path:   { { at, x, z, top speed (default 40) } ... }, held from `at` on
---   arrows: { { at, kind, beats held } }: the arrow pose it strikes
---   ghost:  afterimages at these times   hit: camera nudges at these times
---   jump:   a real jump at this time     len: beats it lasts (default 1)
-F.Rec.KINDS = {
-    GUARD   = { pose = "GUARD", bob = true },
-    IDLE    = { pose = false, idle = true },
-    STEPIN  = { pose = "GUARD", bob = true, shift = 1.2 },
-    STEPOUT = { pose = "GUARD", bob = true, shift = -1.2 },
-    DODGE_BACK = { pose = { { 0, "LEAN_BACK" }, { 0.45, "GUARD" } }, path = { { 0, -3, 0 }, { 0.45, 0, 0, 14 } },
-                   ghost = { 0 }, arrows = { { 0, "DODGE", 0.45 } } },
-    DODGE_LEFT = { pose = { { 0, "SIDE_L" }, { 0.5, "GUARD" } }, path = { { 0, 0, -3.5 }, { 0.5, 0, 0, 14 } },
-                   ghost = { 0 }, arrows = { { 0, "DODGE", 0.5 } } },
-    DODGE_RIGHT = { pose = { { 0, "SIDE_R" }, { 0.5, "GUARD" } }, path = { { 0, 0, 3.5 }, { 0.5, 0, 0, 14 } },
-                    ghost = { 0 }, arrows = { { 0, "DODGE", 0.5 } } },
-    DUCK    = { pose = { { 0, "DUCK" }, { 0.6, "GUARD" } }, path = { { 0, -0.6, 0, 20 }, { 0.6, 0, 0, 10 } },
-                arrows = { { 0, "DUCK", 0.6 } } },
-    JUMP    = { pose = { { 0, "TUCK" }, { 0.75, "GUARD" } }, path = { { 0, -1.5, 0, 30 }, { 0.75, 0, 0, 12 } },
-                ghost = { 0 }, jump = 0, arrows = { { 0, "JUMP", 0.6 } } },
-    JUMP_BACK = { pose = { { 0, "TUCK" }, { 0.8, "GUARD" } }, path = { { 0, -4, 0 }, { 0.8, 0, 0, 14 } },
-                  ghost = { 0, 0.12 }, jump = 0, arrows = { { 0, "DODGE", 0.6 } } },
-    COUNTER = { pose = { { 0, "CROSS" }, { 0.45, "GUARD" } }, path = { { 0, 3, 0 }, { 0.45, 0, 0, 16 } },
-                ghost = { 0 }, hit = { 0.1 }, arrows = { { 0, "CROSS", 0.45 } } },
-    JAB     = { pose = { { 0, "JAB" }, { 0.35, "GUARD" } }, path = { { 0, 1.5, 0 }, { 0.35, 0, 0, 14 } },
-                hit = { 0.08 }, arrows = { { 0, "JAB", 0.35 } }, alt = { JAB = "JAB2", arrow = "CROSS" } },
-    FEINT   = { pose = { { 0, "JAB", 0.55 }, { 0.2, "GUARD" } }, path = { { 0, 0.9, 0 }, { 0.2, 0, 0, 30 } },
-                arrows = { { 0, "JAB", 0.2 } } },
-    SHIELD_BREAK = { pose = { { 0, "CHARGE" }, { 0.2, "CROSS" }, { 0.6, "GUARD" } },
-                     path = { { 0, -1, 0, 20 }, { 0.2, 4, 0 }, { 0.6, 0, 0, 14 } },
-                     ghost = { 0.2 }, hit = { 0.3, 0.35 }, arrows = { { 0.2, "CROSS", 0.4 } } },
-    HIT     = { pose = { { 0, "HIT" }, { 0.5, "GUARD" } }, path = { { 0.05, -2.5, 0 }, { 0.6, 0, 0, 12 } },
-                arrows = { { 0, "HIT", 0.5 } } },
-    KNOCKDOWN = { pose = "DOWNED", path = { { 0, -3, 0 } }, down = true, arrows = { { 0, "DOWN", 64 } } },
-    GETUP   = { pose = { { 0, "GETUP" }, { 0.5, "GUARD" } }, path = { { 0.3, 0, 0, 8 } }, up = true },
-    UPPERCUT = { pose = { { 0, "UPPER" }, { 0.5, "GUARD" } }, path = { { 0, 2.5, 0 }, { 0.5, 0, 0, 14 } },
-                 ghost = { 0 }, hit = { 0.1 }, arrows = { { 0, "UPPER", 0.5 } } },
-    LOOP    = { len = 2, fn = "LOOP", pose = { { 0, "RUSH" }, { 1.6, "CROSS" } }, ghostEvery = 0.25,
-                hit = { 1.65 }, arrows = { { 1.6, "CROSS", 0.4 } } },
-    DIZZY   = { len = 2, fn = "DIZZY", pose = "DIZZY", arrows = { { 0, "HIT", 1.2 } } },
-    ZIP     = { zip = true, pose = { { 0, "RUSH" }, { 0.3, "CROSS" }, { 0.55, "GUARD" } }, ghost = { 0, 0.12 },
-                hit = { 0.3 }, arrows = { { 0.3, "JAB", 0.3 } }, alt = { arrow = "CROSS" } },
-    HIT_TURN = { turn = 25, pose = { { 0, "HIT", 0.6 }, { 0.4, "GUARD" } },
-                 path = { { 0.1, -0.8, 0, 25 }, { 0.45, 0, 0, 10 } } },
-    DASH_IN = { pose = { { 0, "CROSS" }, { 0.5, "GUARD" } }, path = { { 0, 3, 0 }, { 0.6, 0, 0, 16 } },
-                ghost = { 0 }, hit = { 0.12 }, arrows = { { 0, "CROSS", 0.5 } } },
-    HOOK_L  = { pose = { { 0, "HOOK_L" }, { 0.45, "GUARD" } }, path = { { 0, 2, -1 }, { 0.45, 0, 0, 16 } },
-                hit = { 0.1 }, arrows = { { 0, "HOOK", 0.45 } } },
-    HOOK_R  = { pose = { { 0, "HOOK" }, { 0.45, "GUARD" } }, path = { { 0, 2, 1 }, { 0.45, 0, 0, 16 } },
-                hit = { 0.1 }, arrows = { { 0, "HOOK", 0.45 } } },
-    CROSS_HIGH = { pose = { { 0, "CROSS" }, { 0.45, "GUARD" } }, path = { { 0, 2, 0 }, { 0.45, 0, 0, 16 } },
-                   hit = { 0.1 }, arrows = { { 0, "CROSS", 0.45 } } },
-    SWEEP   = { pose = { { 0, "LOW" }, { 0.5, "GUARD" } }, path = { { 0, 2, 0 }, { 0.5, 0, 0, 16 } },
-                arrows = { { 0, "DUCK", 0.5 } } },
-    HIT_SMALL = { pose = { { 0, "HIT", 0.6 }, { 0.35, "GUARD" } }, path = { { 0.05, -1, 0, 30 }, { 0.4, 0, 0, 12 } },
-                  arrows = { { 0, "HIT", 0.3 } } },
-    FLINCH  = { pose = { { 0, "BLOCK" }, { 0.35, "GUARD" } }, path = { { 0, -0.5, 0, 20 }, { 0.3, 0, 0, 10 } },
-                arrows = { { 0, "BLOCK", 0.35 } } },
-    BLOCK_BREAK = { pose = { { 0, "BLOCK" }, { 0.25, "HIT" }, { 0.7, "GUARD" } },
-                    path = { { 0.25, -3, 0 }, { 0.8, 0, 0, 12 } }, hit = { 0.25 },
-                    arrows = { { 0, "BLOCK", 0.25 }, { 0.25, "HIT", 0.45 } } },
-    CROSS   = { pose = { { 0, "CROSS" }, { 0.45, "GUARD" } }, path = { { 0, 2.5, 0 }, { 0.45, 0, 0, 16 } },
-                ghost = { 0 }, hit = { 0.1 }, arrows = { { 0, "CROSS", 0.45 } } },
-    TAUNT   = { pose = "TAUNT", arrows = { { 0, "TAUNT", 0.9 } } },
-    BRACE   = { pose = "BLOCK", path = { { 0, -0.3, 0, 6 } }, arrows = { { 0, "BLOCK", 0.9 } } },
-    CHARGE  = { pose = "CHARGE", shake = true, path = { { 0, -0.5, 0, 6 } } },
-    BIG_PUNCH = { pose = { { 0, "CROSS" }, { 0.6, "GUARD" } }, path = { { 0, 3.5, 0 }, { 0.8, 0, 0, 14 } },
-                  ghost = { 0, 0.1 }, hit = { 0.12, 0.2 }, arrows = { { 0, "CROSS", 0.6 } } },
-    FLURRY  = { pose = { { 0, "JAB" }, { 0.25, "GUARD" }, { 0.5, "JAB2" }, { 0.75, "GUARD" } },
-                path = { { 0, 1, 0 }, { 0.25, 0, 0 }, { 0.5, 1, 0 }, { 0.75, 0, 0 } },
-                hit = { 0.05, 0.55 }, arrows = { { 0, "JAB", 0.22 }, { 0.5, "CROSS", 0.22 } } },
-    KICK    = { pose = { { 0, "KICK" }, { 0.6, "GUARD" } }, path = { { 0, 3, 0 }, { 0.6, 0, 0, 14 } },
-                ghost = { 0 }, jump = 0, hit = { 0.15 }, arrows = { { 0, "KICK", 0.5 } } },
-    HOP_SIDE = { hop = true, pose = { { 0, "TUCK" }, { 0.7, "GUARD" } }, ghost = { 0 }, jump = 0,
-                 arrows = { { 0, "DODGE", 0.5 } } },
-    SHOOT   = { pose = { { 0, "SHOOT" }, { 0.5, "GUARD" } }, path = { { 0, -0.5, 0, 20 }, { 0.4, 0, 0, 10 } },
-                arrows = { { 0, "CROSS", 0.5 } } },
-}
-
--- ---------- the chart ----------
-function F.Rec.songOf(di, si)
-    local disc = F.Rec.DISCS[di or F.Rec.disc]
-    return disc and disc.songs[si or F.Rec.song], disc
-end
-
-function F.Rec.period(song) return 60 / song.bpm end
-
-function F.Rec.beatsOf(song) return #song.chart end
-
--- the part of the song a beat is in
-function F.Rec.partAt(song, beat)
-    local name, idx = song.parts[1][2], 1
-    for i, p in ipairs(song.parts) do
-        if beat >= p[1] then name, idx = p[2], i end
-    end
-    return name, idx
-end
-
-function F.Rec.clock(sec)
-    sec = math.max(0, sec)
-    return string.format("%d:%02d", math.floor(sec / 60), math.floor(sec % 60))
-end
-
--- ---------- your opponent, and which way is forward ----------
-function F.Rec.foeRoot()
-    local c = currentTarget and currentTarget.Character
-    return c and c:FindFirstChild("HumanoidRootPart")
-end
-
-function F.Rec.axes(root)
-    local r = F.Rec
-    local fwd = r.fwd0
-    local foe = r.face and r.foeRoot()
-    if foe then
-        local d = Tug.flat(foe.Position - root.Position)
-        if d.Magnitude > 0.5 and d.Magnitude < 80 then fwd = d.Unit end
-    end
-    return fwd, fwd:Cross(Vector3.new(0, 1, 0))
-end
-
--- is there something to stand on there? (long enough to find it mid-jump)
-function F.Rec.floor(pos)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local skip = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr.Character then table.insert(skip, plr.Character) end
-    end
-    if F.Rec.ghostFolder then table.insert(skip, F.Rec.ghostFolder) end
-    params.FilterDescendantsInstances = skip
-    pcall(function() params.RespectCanCollide = true end)
-    return Workspace:Raycast(pos, Vector3.new(0, -16, 0), params) ~= nil
-end
-
--- ---------- starting and stopping ----------
-function F.Rec.whyNot()
-    local hum = character and character:FindFirstChildOfClass("Humanoid")
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not (hum and root) or hum.Health <= 0 then return "waiting for your character" end
-    if Fly.enabled then return "Turn off FLY first" end
-    if Fall.on then return "Turn off FALL first" end
-    if Ride.enabled then return "Turn off RIDE first" end
-    if Air.on then return "Turn off AIR COMBAT first" end
-    if hum.Sit or root.Anchored then return "Stand up first" end
-    return nil
-end
-
--- fromBeat: start partway in (the music has to start there too)
-function F.Rec.start(fromBeat)
-    local r = F.Rec
-    if r.on then r.stop("restart") end
-    local why = r.whyNot()
-    if why then
-        F.notify(why, "warn")
-        r.status = why
-        return false
-    end
-    local song = r.songOf()
-    if not song then return false end
-    local root = character:FindFirstChild("HumanoidRootPart")
-    local look = Tug.flat(root.CFrame.LookVector)
-    r.fwd0 = (look.Magnitude > 0.05) and look.Unit or Vector3.new(0, 0, -1)
-    r.origin = root.Position
-    r.on, r.phase = true, "COUNT"
-    r.startAt = song.first + math.max(fromBeat or 0, 0) * r.period(song) - ((fromBeat or 0) > 0 and 0.05 or song.first)
-    r.nextBeat = math.max(fromBeat or 0, 0)
-    r.t0 = os.clock() + r.countdown
-    r.cx, r.cz, r.hx, r.hz, r.side, r.alt, r.turnSign = 0, 0, 0, 0, 1, false, 1
-    r.move, r.lastCode, r.down, r.stuck = nil, ".", false, false
-    r.pose, r.poseFrom, r.poseMix, r.yaw = nil, nil, 1, nil
-    r.connect()
-    r.showCount(r.countdown > 0 and tostring(math.ceil(r.countdown)) or "GO!")
-    if r.refreshUI then r.refreshUI() end
-    return true
-end
-
-function F.Rec.stop(why)
-    local r = F.Rec
-    if not r.on then return end
-    r.on, r.phase, r.move, r.down = false, "OFF", nil, false
-    r.poseName = nil
-    r.unstrike()
-    r.status = (why and why ~= "") and why or "stopped"
-    r.showCount(nil)
-    if r.refreshUI then r.refreshUI() end
-end
-
-function F.Rec.toggle()
-    if F.Rec.on then F.Rec.stop("stopped") else F.Rec.start(F.Rec.partBeat()) end
-end
-
--- the beat of the part you picked to start from
-function F.Rec.partBeat()
-    local song = F.Rec.songOf()
-    local p = song and song.parts[F.Rec.fromPart]
-    return p and p[1] or 0
-end
-
-function F.Rec.connect()
-    local r = F.Rec
-    if not r.conn then
-        r.conn = F.own(RunService.Heartbeat:Connect(function(dt)
-            local ok, err = pcall(r.step, dt)
-            if not ok then
-                r.stop("stopped: " .. tostring(err))
-                F.log("RECREATIONS: " .. tostring(err))
-            end
-        end))
-    end
-    if not r.poseConn then
-        -- Stepped runs after your animations are applied, so the poses land on top
-        r.poseConn = F.own(RunService.Stepped:Connect(function(_, dt) pcall(r.poseStep, dt) end))
-    end
-end
-
--- ---------- every frame ----------
-function F.Rec.step(dt)
-    local r = F.Rec
-    if not r.on then return end
-    dt = math.clamp(dt, 1 / 240, 1 / 15)
-    local hum = character and character:FindFirstChildOfClass("Humanoid")
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not (hum and root and root.Parent) or hum.Health <= 0 then r.stop("lost your character") return end
-    if Fly.enabled or Fall.on or Ride.enabled or Air.on then r.stop("another mode took over your character") return end
-    local now = os.clock()
-    local song = r.songOf()
-    local per = r.period(song)
-
-    if r.phase == "COUNT" then
-        local left = r.t0 - now
-        if left > 0 then
-            r.showCount(tostring(math.ceil(left)))
-            r.setPose(nil, 0)
-            r.beatFrac = (left % 1)
-            r.faceThem(root, dt, nil, 0)     -- square up to them while you wait
-            return
-        end
-        r.phase = "PLAY"
-        r.showCount("GO!", 0.6)
-    end
-
-    local t = now - r.t0 + r.startAt + r.offset           -- where the music is
-    if r.phase == "PLAY" then
-        local beat = math.floor((t - song.first) / per)
-        while r.nextBeat <= beat and r.nextBeat < #song.chart do
-            r.trigger(song.chart:sub(r.nextBeat + 1, r.nextBeat + 1), song.first + r.nextBeat * per, r.nextBeat)
-            r.nextBeat = r.nextBeat + 1
-        end
-        if t > song.len + 0.2 then
-            r.phase, r.endT = "HOME", now
-            r.move = nil
-            r.unstrike()
-        end
-    end
-
-    -- where this move wants you
-    local tx, tz, spd = r.hx, r.hz, r.MAX
-    local m = r.move
-    local u = m and (t - m.t0) / per or 0
-    if m then
-        local k = m.k
-        if k.fn == "LOOP" then
-            local th = math.pi * math.clamp(u, 0, 2)
-            tx, tz = tx + 1.2 + 1.6 * math.sin(2 * th), tz + 4.5 * math.sin(th)
-        elseif k.fn == "DIZZY" then
-            local th = math.pi * 2 * u
-            tx, tz, spd = tx + 0.8 * math.sin(th), tz + 0.8 * math.cos(th) - 0.8, 10
-        elseif k.path then
-            local px, pz, ps = 0, 0, r.MAX
-            for _, kf in ipairs(k.path) do
-                if u >= kf[1] then px, pz, ps = kf[2], kf[3], kf[4] or r.MAX end
-            end
-            tx, tz, spd = tx + px, tz + pz, ps
-        end
-        r.events(m, u)
-        if k.idle then spd = 10 end
-    end
-    r.beatFrac = ((t - song.first) / per) % 1
-    r.setPose(m, u)
-    if r.phase == "HOME" then
-        tx, tz, spd = 0, 0, 14
-        if (math.abs(r.cx) + math.abs(r.cz) < 0.15) or now - r.endT > 4 then
-            local nextSong = r.nextSong and r.songOf(r.disc, r.song + 1)
-            r.stop("done")
-            if nextSong then
-                r.song, r.fromPart = r.song + 1, 1
-                r.start(0)
-            end
-            return
-        end
-    end
-
-    -- the spot itself drifts back to the middle once the zipping is over
-    if not (m and (m.k.zip or m.k.hop)) then
-        local back = 6 * dt
-        r.hz = r.hz - math.clamp(r.hz, -back, back)
-    end
-
-    r.moveMe(root, hum, dt, tx * r.size / 100, tz * r.size / 100, spd)
-    r.faceThem(root, dt, m, u)
-end
-
--- what the move does at its moments: arrows, afterimages, hits, jumps
-function F.Rec.events(m, u)
-    local r, k = F.Rec, m.k
-    for i, a in ipairs(k.arrows or {}) do
-        if not m.fired["a" .. i] and u >= a[1] then
-            m.fired["a" .. i] = true
-            local kind = a[2]
-            if m.alt and k.alt and k.alt.arrow and i == 1 then kind = k.alt.arrow end
-            r.strike(kind)
-            m.release = a[1] + a[3]
-        end
-    end
-    if m.release and u >= m.release then
-        m.release = nil
-        r.unstrike()
-    end
-    for i, g in ipairs(k.ghost or {}) do
-        if not m.fired["g" .. i] and u >= g then
-            m.fired["g" .. i] = true
-            r.ghost()
-        end
-    end
-    if k.ghostEvery then
-        local n = math.floor(u / k.ghostEvery)
-        if n ~= m.lastGhost and u < (k.len or 1) then
-            m.lastGhost = n
-            r.ghost()
-        end
-    end
-    for i, h in ipairs(k.hit or {}) do
-        if not m.fired["h" .. i] and u >= h then
-            m.fired["h" .. i] = true
-            if r.camHits then pcall(function() FNFCamera:RegisterDirectionalHit(m.hitDir or "UP") end) end
-        end
-    end
-    if k.jump and not m.fired.jump and u >= k.jump then
-        m.fired.jump = true
-        local hum = character and character:FindFirstChildOfClass("Humanoid")
-        if hum and hum.FloorMaterial ~= Enum.Material.Air then hum.Jump = true end
-    end
-end
-
--- one letter of the chart, landing on its beat
-function F.Rec.trigger(code, beatT, beatN)
-    local r = F.Rec
-    if code == "-" then return end
-    if code == "E" then code = r.lastCode end
-    r.lastCode = code
-    local pair = r.CODES[code]
-    if not pair then return end
-    local name = pair[(r.role == "MATT") and 2 or 1]
-    if r.down then
-        -- knocked down: you stay down until the chart gets you up (or it's been a while)
-        if name ~= "GETUP" and beatN - r.downBeat < 16 then return end
-        name = "GETUP"
-    elseif name == "GETUP" then
-        name = "GUARD"
-    end
-    local k = r.KINDS[name]
-    if not k then return end
-    if r.move and r.move.k.len and r.move.k.len > 1 and beatT < r.move.t0 + (r.move.k.len - 0.05) * r.period(r.songOf())
-        and code == "." then
-        return     -- a two-beat move isn't cut short by a plain guard
-    end
-    local m = { k = k, name = name, t0 = beatT, fired = {} }
-    if k.alt then
-        r.alt = not r.alt
-        m.alt = r.alt
-    end
-    if k.zip then
-        r.side = -r.side
-        r.hz, r.hx = r.side * 6, 0.8
-    elseif k.hop then
-        r.hz = (r.hz >= 0) and -3 or 3
-    elseif k.shift then
-        r.hx = math.clamp(r.hx + k.shift, -4, 4)
-    elseif k.idle then
-        r.hx = 0
-    elseif not k.zip and r.hx ~= 0 and name ~= "STEPIN" and name ~= "STEPOUT" and name ~= "GUARD" then
-        r.hx = r.hx * 0.5
-    end
-    if k.turn then
-        r.turnSign = -r.turnSign
-        m.turn = k.turn * r.turnSign
-    end
-    if k.down then r.down, r.downBeat = true, beatN end
-    if k.up then r.down = false end
-    -- a pose still held from the move before lets go now
-    if r.move and r.move.release then r.unstrike() end
-    m.hitDir = (k.arrows and k.arrows[1]) and r.map[k.arrows[1][2]] or "UP"
-    if m.hitDir == "NONE" or m.hitDir == "FALL" or m.hitDir == "DODGE" then m.hitDir = "UP" end
-    r.move = m
-end
-
--- move you toward (tx, tz): 40 studs a second at most, never through a
--- wall, off a ledge or into your opponent
-function F.Rec.moveMe(root, hum, dt, tx, tz, spd)
-    local r = F.Rec
-    local lim = r.area
-    local dist0 = math.sqrt(tx * tx + tz * tz)
-    if dist0 > lim then tx, tz = tx * lim / dist0, tz * lim / dist0 end
-    -- where you are now, measured from your starting spot along the way
-    -- you face (so turning to follow your opponent never loses it)
-    local fwd, right = r.axes(root)
-    local off = Tug.flat(root.Position - (r.origin or root.Position))
-    r.cx, r.cz = off:Dot(fwd), off:Dot(right)
-    local dx, dz = tx - r.cx, tz - r.cz
-    local dist = math.sqrt(dx * dx + dz * dz)
-    if dist < 1e-3 then return end
-    local top = math.min(spd or r.MAX, r.speed, r.MAX)
-    local most = top * dt
-    if dist > most then dx, dz = dx / dist * most, dz / dist * most end
-    local foe = r.foeRoot()
-    if foe and dx > 0 then
-        local gap = math.max(SPACING and SPACING.minGap or 3, proximityBlockEnabled and proximityBlockDist or 0, 2.5)
-        local room = Tug.flat(foe.Position - root.Position):Dot(fwd) - gap
-        if room < dx then dx = math.max(room, 0) end
-    end
-    local push = fwd * dx + right * dz
-    local len = push.Magnitude
-    if len < 1e-4 then return end
-    local dir = push / len
-    if Tug.blocked(root, dir, len, 1.2) or not r.floor(root.Position + push + dir) then
-        r.stuck = true
-        return
-    end
-    r.stuck = false
-    root.CFrame = root.CFrame + push
-    Tug.shift(push)
-    r.cx, r.cz = r.cx + dx, r.cz + dz
-end
-
--- keep facing them (a hit can turn you a little)
-function F.Rec.faceThem(root, dt, m, u)
-    local r = F.Rec
-    local fwd = r.axes(root)
-    local want = fwd
-    if m and m.turn and u < 0.5 then
-        local a = math.rad(m.turn) * math.sin(math.pi * math.clamp(u / 0.5, 0, 1))
-        want = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), a) * fwd)
-    end
-    r.yaw = r.yaw and r.yaw:Lerp(want, 1 - math.exp(-18 * dt)) or want
-    local look = Tug.flat(r.yaw)
-    if look.Magnitude < 0.05 then return end
-    local pos = root.Position
-    root.CFrame = CFrame.lookAt(pos, pos + look.Unit)
-end
-
--- ---------- arrow poses (everyone sees) ----------
-function F.Rec.ownTrack(name)
-    local r = F.Rec
-    if r.ownFor ~= animator then r.own, r.ownFor = {}, animator end
-    if r.own[name] ~= nil then return r.own[name] or nil end
-    local got = false
-    pcall(function()
-        local an = character and character:FindFirstChild("Animate")
-        local holder = an and an:FindFirstChild(name)
-        local a = holder and holder:FindFirstChildWhichIsA("Animation")
-        if a and animator then
-            got = animator:LoadAnimation(a)
-            got.Priority = Enum.AnimationPriority.Action
-        end
-    end)
-    r.own[name] = got
-    return got or nil
-end
-
--- strike the pose for this kind of move, like pressing that note
-function F.Rec.strike(kind)
-    local r = F.Rec
-    r.unstrike()
-    if not r.arrows then return end
-    local how = r.map[kind] or "NONE"
-    if how == "NONE" then return end
-    if how == "DODGE" then pcall(F.playDodge) return end
-    if how == "FALL" then
-        local t = r.ownTrack("fall")
-        if t then pcall(function() t:Play(0.1) end) r.heldTrack = t end
-        return
-    end
-    local row = F.rowForDir(how)
-    if not row then return end
-    pcall(function()
-        Chars.sing(row.dir)
-        if Hold.track then Hold.clear(false) end
-        for _, track in pairs(animTracks) do
-            if track.IsPlaying then track:Stop(0) end
-        end
-        F.playAnim(row.key, F.rollBindingAnimId(row), row.speedMult, row.holdLoop)
-        F.hitArrow(row.dir)
-        F.swapFace(row.dir)
-    end)
-    r.held = row
-end
-
-function F.Rec.unstrike()
-    local r = F.Rec
-    local row = r.held
-    if row then
-        r.held = nil
-        pcall(function()
-            Chars.release(row.dir)
-            F.stopAnim(row.key)
-            F.releaseArrow(row.dir)
-            F.restoreFace(row.dir)
-        end)
-    end
-    if r.heldTrack then
-        local t = r.heldTrack
-        r.heldTrack = nil
-        pcall(function() t:Stop(0.15) end)
-    end
-end
-
--- ---------- the countdown on your screen ----------
-function F.Rec.showCount(text, holdFor)
-    local r = F.Rec
-    if not text then
-        if r.cdLabel then r.cdLabel.Visible = false end
-        return
-    end
-    if not (r.cdLabel and r.cdLabel.Parent) then
-        if not (r.sg and r.sg.Parent) then
-            r.sg = r.page and r.page:FindFirstAncestorOfClass("ScreenGui")
-            if not r.sg then return end
-        end
-        local l = Instance.new("TextLabel")
-        l.Name = "RecCountdown"
-        l.AnchorPoint = Vector2.new(0.5, 0.5)
-        l.Position = UDim2.new(0.5, 0, 0.2, 0)
-        l.Size = UDim2.new(0, 360, 0, 70)
-        l.BackgroundTransparency = 1
-        l.Font = Enum.Font.FredokaOne
-        l.TextSize = 48
-        l.TextColor3 = Color3.new(1, 1, 1)
-        l.TextStrokeTransparency = 0.2
-        l.ZIndex = 50
-        l.Parent = r.sg
-        r.cdLabel = l
-    end
-    local l = r.cdLabel
-    l.Text = text
-    l.Visible = true
-    l.TextColor3 = (r.role == "MATT") and r.ORANGE or r.CYAN
-    if holdFor then
-        local mine = text
-        task.delay(holdFor, function()
-            if l.Parent and l.Text == mine and r.phase ~= "COUNT" then l.Visible = false end
-        end)
-    end
-end
-
--- ---------- afterimages (only you see) ----------
-function F.Rec.ghost()
-    local r = F.Rec
-    if not (r.ghosts and character) or r.ghostsAlive > 10 then return end
-    local folder = r.ghostFolder
-    if not (folder and folder.Parent) then
-        folder = Instance.new("Folder")
-        folder.Name = "FNFRecGhosts"
-        folder.Parent = Workspace
-        r.ghostFolder = folder
-    end
-    local col = (r.role == "MATT") and r.ORANGE or r.CYAN
-    local made = {}
-    for _, p in ipairs(character:GetDescendants()) do
-        if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" and p.Transparency < 0.9 then
-            local ok, g = pcall(function()
-                local was = p.Archivable
-                p.Archivable = true
-                local c = p:Clone()
-                p.Archivable = was
-                return c
-            end)
-            if ok and g then
-                for _, ch in ipairs(g:GetChildren()) do
-                    if not ch:IsA("DataModelMesh") then ch:Destroy() end
-                end
-                g.Anchored, g.CanCollide, g.CastShadow, g.Massless = true, false, false, true
-                pcall(function() g.CanTouch, g.CanQuery = false, false end)
-                g.Material = Enum.Material.Neon
-                g.Color = col
-                g.Transparency = 0.5
-                pcall(function() if g:IsA("MeshPart") then g.TextureID = "" end end)
-                g.CFrame = p.CFrame
-                g.Parent = folder
-                table.insert(made, g)
-            end
-        end
-    end
-    if #made == 0 then return end
-    r.ghostsAlive = r.ghostsAlive + 1
-    for _, g in ipairs(made) do
-        pcall(function()
-            TweenService:Create(g, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-                { Transparency = 1 }):Play()
-        end)
-    end
-    task.delay(0.4, function()
-        r.ghostsAlive = math.max(0, r.ghostsAlive - 1)
-        for _, g in ipairs(made) do pcall(function() g:Destroy() end) end
-    end)
-end
-
--- everything put back: unload, or a new character
-function F.Rec.clear()
-    local r = F.Rec
-    r.stop("")
-    r.alpha = 0
-    r.relax()
-    r.rigJ, r.rigFor = nil, nil
-    if r.ghostFolder then pcall(function() r.ghostFolder:Destroy() end) r.ghostFolder = nil end
-    r.ghostsAlive = 0
-    if r.cdLabel then pcall(function() r.cdLabel:Destroy() end) r.cdLabel = nil end
-end
-
--- ---------- saving ----------
-function F.Rec.save()
-    local r = F.Rec
-    local map = {}
-    for k, v in pairs(r.map) do map[k] = v end
-    return { role = r.role, speed = r.speed, size = r.size, area = r.area, face = r.face,
-             countdown = r.countdown, offset = r.offset, poses = r.poses, ghosts = r.ghosts,
-             camHits = r.camHits, arrows = r.arrows, nextSong = r.nextSong, key = r.key,
-             disc = r.disc, song = r.song, map = map }
-end
-
-function F.Rec.load(d)
-    local r = F.Rec
-    if type(d) ~= "table" then return end
-    local function num(v, lo, hi, def)
-        v = tonumber(v)
-        if not v or v ~= v then return def end
-        return math.clamp(v, lo, hi)
-    end
-    local function flag(v, def) if type(v) == "boolean" then return v end return def end
-    r.role = (d.role == "MATT") and "MATT" or "BF"
-    r.speed = math.floor(num(d.speed, 10, 40, r.speed) + 0.5)
-    r.size = math.floor(num(d.size, 50, 150, r.size) + 0.5)
-    r.area = math.floor(num(d.area, 4, 20, r.area) + 0.5)
-    r.countdown = math.floor(num(d.countdown, 0, 5, r.countdown) + 0.5)
-    r.offset = num(d.offset, -1, 1, r.offset)
-    r.face, r.poses, r.ghosts = flag(d.face, r.face), flag(d.poses, r.poses), flag(d.ghosts, r.ghosts)
-    r.camHits, r.arrows, r.nextSong = flag(d.camHits, r.camHits), flag(d.arrows, r.arrows), flag(d.nextSong, r.nextSong)
-    if type(d.key) == "string" and #d.key < 30 and not d.key:find("[^%w]") then r.key = d.key end
-    r.disc = math.floor(num(d.disc, 1, #r.DISCS, 1))
-    local songs = r.DISCS[r.disc].songs
-    r.song = math.floor(num(d.song, 1, #songs, 1))
-    r.fromPart = 1
-    if type(d.map) == "table" then
-        for _, kind in ipairs(r.MAP_ORDER) do
-            local v = d.map[kind]
-            for _, ok in ipairs(r.MAP_CHOICES) do
-                if v == ok then r.map[kind] = v end
-            end
-        end
-    end
-end
-
--- ---------- the discs ----------
--- chart: one letter per beat, from the first beat on (spaces are only
--- there to read it: 8 beats a group). What each letter does to each
--- side is in F.Rec.CODES.
---   .  guard            _  relax (a cutscene)   -  keep going
---   >  step in          <  step back            E  the last one again
---   D  they jab, you lean back       L / R  they hook, you slip aside
---   U  you duck under it             J  you jump it
---   C  you counter                   P  you jab
---   F  you feint                     S  shield break (they block, it breaks)
---   H  you get hit                   K  you're knocked down
---   X  you knock them down           G  get up
---   8  heart loop around them        Z  super speed zip
---   O  they dash in, you lean back   T  taunt
---   Q  they charge up                B  the big blast
---   f  trading jabs up close         k  flying kick
---   ~  hop to another spot           (the other side shoots at you)
-F.Rec.DISCS = {
-    {
-        name = "The ReMATTch", by = "Vs. Matt",
-        sides = { BF = "BOYFRIEND", MATT = "MATT" },
-        songs = {
-            {
-                name = "BALLIN' (REV-MIXED)", bpm = 149.64, first = 0.385, len = 155.6,
-                parts = {
-                    { 0, "WALK-IN" }, { 8, "ROUND 1" }, { 62, "KNOCKDOWN" }, { 67, "SPEED RUSH" },
-                    { 132, "STAND-OFF" }, { 150, "ROUND 2" }, { 200, "THE BIG ONE" }, { 224, "GF" },
-                    { 260, "SPACE FIGHT" }, { 291, "BACK IN THE RING" }, { 305, "WAKE UP" },
-                    { 323, "THE CHASE" }, { 356, "FINALE" },
-                },
-                chart = [[
-__>>..D. PPJ.UUCZ R.UPCU.D .DPD.PZ. RCPPFSFF PD.DPECL DFS.JDPP CPJRCP8-
-XPPGZZZZ ZZ..ZZZZ ZZZRESZZ ZZSZZZSZ ZZ.CZZSZ ZZOOZOZZ ZZ.RZZZO ZRCSZRZR
-ZRCS__.. ..>..>.. ......__ ________ ____SPSP UCPJUP.R 8-J-DLD. P.DLDRD.
-LRLRDDRL _QQBJ-DD .S-CHJPP .C.PE8-. ________ ___T____ ________ ___T____
-___.k.Dk .DLDkDDC CCCS_BkD X-GQQQQQ QQQSH.P. .H.PP.PP ...QQH.H H.HS----
-TT-.JB-D D.LDRDLC .PPBCSDk kPDPCHC8 -S-BJD.D JD.DJDDJ JDB._kk. PCCP..PC
-._T_]],
-            },
-            {
-                name = "BALLIN' REMIX (FINAL ROUND)", bpm = 159.63, first = 0.350, len = 122.5,
-                parts = {
-                    { 0, "FINAL ROUND" }, { 8, "RING FIGHT" }, { 72, "FIREBALL RUSH" }, { 100, "PORTAL" },
-                    { 132, "SO CUTE" }, { 136, "ICE FLOES" }, { 226, "ENOUGH OF HIM" }, { 243, "CAN'T DO" },
-                    { 264, "DOWN" }, { 289, "GET UP" }, { 300, "RESORT" }, { 320, "SKY FALL" },
-                },
-                chart = [[
-________ OJO.JCDO CJFZFPPP CB-PS.CP ..ZZPFJ- DCPPPDPP FFDPPREP PPSZCCDP
-.PCPFP__ __T-T-T- LDkDSZDk ZD.Z.DCZ SDZD__JU J.J...O. ..._..._ ________
-____T___ DSDCEPHP HPDJD~DD ~.JD____ BD~DB.D~ .DT-QBT_ J-~DDD.~ CDDP.DCC
-E.D..D__ _BDJDCDP HDDJDCDP CDPDJDDC CD__T_kk X______G ___T____ _B-DQQQS
--PPP____ ___SCHK- -------- -------- -GQCBPPD CP._QBS_ kDD.JD.B D_DDDCPJ
-J___T]],
-            },
-            {
-                name = "BOXING MATCH", bpm = 169.13, first = 0.240, len = 60.7,
-                parts = {
-                    { 0, "FACE-OFF" }, { 8, "THE ROUND" }, { 75, "UP CLOSE" }, { 122, "LONG REACH" },
-                    { 158, "FINAL RUSH" },
-                },
-                chart = [[
-TTT_TTT. ..CCOPOJ HPRPRZZZ ZJ-CPDO. PDPC.P.J -ODODDOP .DDPPRUP CCZ.ODDJ
-Q8-DPOPO E8-Cffff fffDff.f f.fffDff ffHffD.f ff.ffDff fffDffff fS_DOOP.
-ODHPR.DD C.PD..DH .D.HJD.P CDPEDDZZ ZBZZZZZZ ZST]],
-            },
-        },
-    },
-}
-function F.Rec.prepCharts()
-    for _, disc in ipairs(F.Rec.DISCS) do
-        for _, entry in ipairs(disc.songs) do
-            entry.chart = entry.chart:gsub("%s", "")
-        end
-    end
-end
-F.Rec.prepCharts()
-
--- ---------- fighting poses on your joints (only you see) ----------
--- lean (forward +), turn (to your right +) and tilt (to your right +) are
--- degrees; y / z lower you / bring you forward (studs); lie: 0-1 on your
--- back; head = { up, right } degrees. Each limb is { upper, lower }: the
--- way each piece points, as { right, up, forward } from your body (or from
--- your torso, with rel). Limbs left out are the guard's.
-F.Rec.POSES = {
-    GUARD = { lean = 8, y = -0.1, head = { -4, 0 },
-              ra = { { 0.3, -0.8, 0.5 }, { -0.25, 0.8, 0.55 } }, la = { { -0.3, -0.75, 0.6 }, { 0.2, 0.75, 0.65 } },
-              rl = { { 0.12, -0.95, 0.2 }, { 0.05, -0.95, -0.25 } }, ll = { { -0.12, -0.95, 0.25 }, { -0.05, -0.95, -0.2 } } },
-    JAB   = { lean = 10, turn = 15, y = -0.1, la = { { -0.02, 0.08, 1 }, { -0.02, 0.1, 1 } } },
-    JAB2  = { lean = 10, turn = -12, y = -0.1, ra = { { 0.02, 0.08, 1 }, { 0.02, 0.1, 1 } } },
-    CROSS = { lean = 14, turn = -28, y = -0.2, ra = { { 0, 0.06, 1 }, { 0, 0.08, 1 } },
-              la = { { -0.35, -0.7, 0.5 }, { 0.3, 0.8, 0.5 } },
-              rl = { { 0.15, -0.9, -0.35 }, { 0.05, -0.95, -0.1 } }, ll = { { -0.1, -0.9, 0.4 }, { -0.05, -0.95, -0.15 } } },
-    HOOK  = { lean = 10, turn = -35, ra = { { 0.85, 0.1, 0.5 }, { -0.75, 0.1, 0.65 } } },
-    HOOK_L = { lean = 10, turn = 35, la = { { -0.85, 0.1, 0.5 }, { 0.75, 0.1, 0.65 } } },
-    UPPER = { lean = -8, turn = -20, head = { 12, 0 }, ra = { { 0.2, -0.55, 0.8 }, { -0.1, 0.95, 0.3 } } },
-    DUCK  = { lean = 30, y = -1.2, head = { 12, 0 },
-              rl = { { 0.15, -0.35, 0.9 }, { 0.05, -0.95, -0.3 } }, ll = { { -0.15, -0.35, 0.9 }, { -0.05, -0.95, -0.3 } } },
-    LOW   = { lean = 30, y = -1.1, ra = { { 0.05, -0.35, 0.95 }, { 0, -0.3, 0.95 } },
-              rl = { { 0.15, -0.35, 0.9 }, { 0.05, -0.95, -0.3 } }, ll = { { -0.15, -0.35, 0.9 }, { -0.05, -0.95, -0.3 } } },
-    LEAN_BACK = { lean = -25, z = -0.3, head = { 8, 0 } },
-    SIDE_L = { lean = 6, tilt = -18, rl = { { 0.35, -0.92, 0.05 }, { 0.1, -0.98, -0.1 } } },
-    SIDE_R = { lean = 6, tilt = 18, ll = { { -0.35, -0.92, 0.05 }, { -0.1, -0.98, -0.1 } } },
-    HIT   = { lean = -28, y = -0.15, head = { 25, 0 },
-              ra = { { 0.75, 0.15, -0.3 }, { 0.6, 0.5, -0.2 } }, la = { { -0.75, 0.15, -0.3 }, { -0.6, 0.5, -0.2 } } },
-    DOWNED = { lie = 1, rel = true, head = { 10, 15 },
-               ra = { { 0.95, 0.2, 0.05 }, { 0.85, 0.5, 0 } }, la = { { -0.95, 0.2, 0.05 }, { -0.85, 0.5, 0 } },
-               rl = { { 0.15, -1, 0 }, { 0.15, -1, 0 } }, ll = { { -0.12, -1, 0.1 }, { -0.12, -1, 0 } } },
-    GETUP = { lean = 25, y = -1.0, ra = { { 0.3, -0.9, 0.35 }, { 0.1, -0.9, 0.35 } }, la = { { -0.3, -0.9, 0.35 }, { -0.1, -0.9, 0.35 } },
-              rl = { { 0.15, -0.35, 0.9 }, { 0.05, -0.95, -0.3 } }, ll = { { -0.15, -0.35, 0.9 }, { -0.05, -0.95, -0.3 } } },
-    TUCK  = { lean = 12, rl = { { 0.1, -0.15, 0.98 }, { 0.05, -0.95, -0.3 } }, ll = { { -0.1, -0.4, 0.9 }, { -0.05, -0.9, -0.4 } } },
-    RUSH  = { lean = 35, y = -0.3,
-              ra = { { 0.3, -0.55, -0.75 }, { 0.1, -0.35, -0.9 } }, la = { { -0.3, -0.55, -0.75 }, { -0.1, -0.35, -0.9 } },
-              rl = { { 0.05, -0.6, 0.8 }, { 0, -0.95, -0.25 } }, ll = { { -0.05, -0.8, -0.6 }, { 0, -0.5, -0.85 } } },
-    CHARGE = { lean = 10, turn = 35, y = -0.5, ra = { { 0.45, -0.3, -0.85 }, { 0.05, 0.7, 0.7 } }, la = { { -0.1, -0.15, 1 }, { 0, 0.2, 1 } } },
-    BLOCK = { lean = 12, y = -0.25, head = { -10, 0 },
-              ra = { { 0.35, -0.25, 0.9 }, { -0.75, 0.6, 0.2 } }, la = { { -0.35, -0.2, 0.9 }, { 0.75, 0.65, 0.15 } } },
-    TAUNT = { tilt = 8, head = { -8, 10 }, ra = { { 0.25, 0.95, 0.15 }, { 0.1, 1, 0.05 } }, la = { { -0.7, -0.55, -0.2 }, { 0.55, -0.2, 0.6 } },
-              rl = { { 0.1, -1, 0 }, { 0.05, -1, 0 } }, ll = { { -0.15, -1, 0.05 }, { -0.05, -1, 0 } } },
-    KICK  = { lean = -20, y = -0.1, rl = { { 0.05, 0.1, 1 }, { 0.02, 0.12, 1 } }, ll = { { -0.1, -1, 0.05 }, { -0.05, -1, -0.05 } } },
-    DIZZY = { dizzy = true, ra = { { 0.4, -0.9, 0.1 }, { 0.2, -0.9, 0.3 } }, la = { { -0.4, -0.9, 0.1 }, { -0.2, -0.9, 0.3 } } },
-    SHOOT = { lean = 6, turn = -20, ra = { { 0, 0.1, 1 }, { 0, 0.12, 1 } } },
-}
-F.Rec.LIMBS = { "ra", "la", "rl", "ll" }
-
--- the numbers above into directions, once
-function F.Rec.prepPoses()
-    local r = F.Rec
-    if r.posesReady then return end
-    local function v(t) return Vector3.new(t[1], t[2], -t[3]).Unit end
-    local g = r.POSES.GUARD
-    for _, limb in ipairs(r.LIMBS) do g[limb] = { v(g[limb][1]), v(g[limb][2]) } end
-    for name, p in pairs(r.POSES) do
-        p.lean, p.turn, p.tilt = p.lean or 0, p.turn or 0, p.tilt or 0
-        p.y, p.z, p.lie = p.y or 0, p.z or 0, p.lie or 0
-        p.hu, p.hr = p.head and p.head[1] or 0, p.head and p.head[2] or 0
-        if name ~= "GUARD" then
-            for _, limb in ipairs(r.LIMBS) do
-                p[limb] = p[limb] and { v(p[limb][1]), v(p[limb][2]) } or g[limb]
-            end
-        end
-    end
-    r.posesReady = true
-end
-
--- part of the way from one pose to the next
-function F.Rec.mixSpec(a, b, w)
-    if w >= 1 then return b end
-    local out = {}
-    for _, key in ipairs({ "lean", "turn", "tilt", "y", "z", "lie", "hu", "hr" }) do
-        out[key] = a[key] + (b[key] - a[key]) * w
-    end
-    for _, limb in ipairs(F.Rec.LIMBS) do
-        local A, B = a[limb], b[limb]
-        local u, l = A[1]:Lerp(B[1], w), A[2]:Lerp(B[2], w)
-        out[limb] = { (u.Magnitude > 1e-3) and u.Unit or B[1], (l.Magnitude > 1e-3) and l.Unit or B[2] }
-    end
-    out.rel = (w < 0.5) and a.rel or b.rel
-    out.dizzy = (w < 0.5) and a.dizzy or b.dizzy
-    return out
-end
-
--- your joints, found again for a new character (R15 or R6)
-function F.Rec.rig()
-    local r = F.Rec
-    if r.rigJ and r.rigFor == character and r.rigJ.hrp.Parent then return r.rigJ end
-    local now = os.clock()
-    if r.rigFor == character and now - (r.rigTry or 0) < 1 then return nil end
-    r.rigJ, r.rigFor, r.rigTry = nil, character, now
-    if not character then return nil end
-    local names = {
-        Root = "root", RootJoint = "root", Waist = "waist", Neck = "neck",
-        RightShoulder = "rs", ["Right Shoulder"] = "rs", RightElbow = "re",
-        LeftShoulder = "ls", ["Left Shoulder"] = "ls", LeftElbow = "le",
-        RightHip = "rh", ["Right Hip"] = "rh", RightKnee = "rk",
-        LeftHip = "lh", ["Left Hip"] = "lh", LeftKnee = "lk",
-    }
-    local J = {}
-    for _, d in ipairs(character:GetDescendants()) do
-        local key = d:IsA("Motor6D") and names[d.Name]
-        if key and not J[key] and d.Part0 and d.Part1 then J[key] = d end
-    end
-    J.hrp = character:FindFirstChild("HumanoidRootPart")
-    if not (J.hrp and J.root and J.rs and J.ls) then return nil end
-    J.r15 = J.waist ~= nil
-    local hum = character:FindFirstChildOfClass("Humanoid")
-    local tall = J.r15 and ((hum and hum.HipHeight or 2) + J.hrp.Size.Y / 2) or 3
-    J.lieDrop = math.max(tall - 0.8, 0.5)
-    r.rigJ = J
-    return J
-end
-
--- every frame (after your animations): the pose, blended over them
-function F.Rec.poseStep(dt)
-    local r = F.Rec
-    local name = r.on and r.poses and r.poseName or nil
-    local want = name and (r.poseW or 1) or 0
-    local rate = (want > r.alpha) and 10 or 6
-    r.alpha = r.alpha + math.clamp(want - r.alpha, -dt * rate, dt * rate)
-    if r.alpha <= 0.002 then
-        r.alpha = 0
-        if next(r.wrote) then r.relax() end
-        return
-    end
-    local J = r.rig()
-    if not J then return end
-    r.prepPoses()
-    if name and name ~= r.poseNow then
-        r.poseFrom = r.specNow or r.POSES[name]
-        r.poseNow, r.poseMix = name, 0
-    end
-    local target = r.POSES[r.poseNow or "GUARD"] or r.POSES.GUARD
-    r.poseMix = math.min(1, r.poseMix + dt / 0.07)
-    local s = r.mixSpec(r.poseFrom or target, target, r.poseMix)
-    if s == target then
-        s = {}
-        for k2, v2 in pairs(target) do s[k2] = v2 end
-    end
-    if r.poseNow == "GUARD" and r.bob then s.y = s.y - 0.18 * (1 - (r.beatFrac or 0)) ^ 2 end
-    if s.dizzy then
-        local tt = os.clock()
-        s.tilt, s.hr = s.tilt + 12 * math.sin(tt * 6), s.hr + 15 * math.sin(tt * 4)
-    end
-    r.specNow = s
-    r.apply(J, s, math.min(r.alpha, 1))
-end
-
-function F.Rec.rot(cf) return cf - cf.Position end
-
--- R: a turn (and shift) in the joint's parent part, about the joint
-function F.Rec.about(m, R)
-    local q = F.Rec.rot(m.C0)
-    return q:Inverse() * R * q
-end
-
-function F.Rec.put(m, T, a)
-    local out = m.Transform:Lerp(T, a)
-    m.Transform = out
-    F.Rec.wrote[m] = out
-    return out
-end
-
--- one arm or leg: the upper piece along dirs[1], bent so the lower one
--- points along dirs[2] (R6 limbs are one piece: aimed at the hand / foot)
-function F.Rec.limb(sh, el, dirs, p0CF, frameCF, a, leg)
-    if not (sh and dirs) then return end
-    local up = frameCF:VectorToWorldSpace(dirs[1])
-    local lo = frameCF:VectorToWorldSpace(dirs[2])
-    if not el then
-        local sum = up + lo
-        if sum.Magnitude > 1e-3 then up = sum.Unit end
-    end
-    local perp = lo - up * lo:Dot(up)
-    if not el or perp.Magnitude < 1e-3 then
-        local f = leg and -frameCF.LookVector or frameCF.LookVector
-        perp = f - up * f:Dot(up)
-        if perp.Magnitude < 1e-3 then perp = frameCF.UpVector - up * frameCF.UpVector:Dot(up) end
-    end
-    perp = perp.Unit
-    -- the piece's own frame: its length along -Y, the bend toward its
-    -- front (arms) or its back (legs)
-    local Y = -up
-    local Z = leg and perp or -perp
-    local want = CFrame.fromMatrix(Vector3.new(0, 0, 0), Y:Cross(Z), Y, Z)
-    local T = F.Rec.put(sh, F.Rec.rot(p0CF * sh.C0):Inverse() * want * F.Rec.rot(sh.C1), a)
-    if el then
-        local bend = math.acos(math.clamp(lo:Dot(up), -1, 1))
-        bend = math.min(bend, leg and 2.4 or 2.6)
-        F.Rec.put(el, F.Rec.about(el, CFrame.Angles(leg and -bend or bend, 0, 0)), a)
-    end
-    return T
-end
-
-function F.Rec.apply(J, s, a)
-    local r = F.Rec
-    local rad = math.rad
-    local hrpCF = J.hrp.CFrame
-    local lieA = rad(85) * s.lie
-    local drop = s.y - s.lie * J.lieDrop
-    local body
-    if J.waist then
-        body = CFrame.new(0, drop, -s.z) * CFrame.Angles(lieA, 0, 0)
-    else
-        body = CFrame.new(0, drop, -s.z) * CFrame.Angles(lieA - rad(s.lean), -rad(s.turn), -rad(s.tilt))
-    end
-    if r.shake then
-        body = CFrame.new((math.random() - 0.5) * 0.1, (math.random() - 0.5) * 0.1, 0) * body
-    end
-    local Tr = r.put(J.root, r.about(J.root, body), a)
-    local lowCF = hrpCF * J.root.C0 * Tr * J.root.C1:Inverse()
-    local upCF = lowCF
-    if J.waist then
-        local Tw = r.put(J.waist, r.about(J.waist, CFrame.Angles(-rad(s.lean), -rad(s.turn), -rad(s.tilt))), a)
-        upCF = lowCF * J.waist.C0 * Tw * J.waist.C1:Inverse()
-    end
-    if J.neck then r.put(J.neck, r.about(J.neck, CFrame.Angles(rad(s.hu), -rad(s.hr), 0)), a) end
-    local armFrame = s.rel and upCF or hrpCF
-    local legFrame = s.rel and lowCF or hrpCF
-    r.limb(J.rs, J.re, s.ra, upCF, armFrame, a, false)
-    r.limb(J.ls, J.le, s.la, upCF, armFrame, a, false)
-    r.limb(J.rh, J.rk, s.rl, lowCF, legFrame, a, true)
-    r.limb(J.lh, J.lk, s.ll, lowCF, legFrame, a, true)
-end
-
--- let go of every joint the animations aren't driving themselves
-function F.Rec.relax()
-    local r = F.Rec
-    for m, v in pairs(r.wrote) do
-        pcall(function()
-            if m.Parent and m.Transform == v then m.Transform = CFrame.new() end
-        end)
-    end
-    r.wrote = {}
-    r.specNow, r.poseNow, r.poseFrom = nil, nil, nil
-end
-
--- which pose this moment of the move is
-function F.Rec.setPose(m, u)
-    local r = F.Rec
-    local name, w = "GUARD", 1
-    if m then
-        local p = m.k.pose
-        if p == false then
-            name = nil
-        elseif type(p) == "string" then
-            name = p
-        elseif type(p) == "table" then
-            for _, e in ipairs(p) do
-                if u >= e[1] then name, w = e[2], e[3] or 1 end
-            end
-        end
-        if name == "JAB" and m.alt and m.k.alt and m.k.alt.JAB then name = m.k.alt.JAB end
-        r.shake = m.k.shake and true or false
-        r.bob = m.k.bob and true or false
-    else
-        r.shake, r.bob = false, true
-    end
-    if r.down and not (m and m.k.up) then name, w = "DOWNED", 1 end
-    r.poseName, r.poseW = name, w
-end
-
--- ============================================================
 --  FACE TAB
 -- ============================================================
 function F.buildTab_Face(pages)
@@ -17501,483 +16139,6 @@ function F.buildTab_Face(pages)
                 status.Text = "waiting for your character"
             end
             task.wait(0.5)
-        end
-    end)
-end
-
--- ============================================================
---  RECREATIONS TAB
---  The disc shelf first; click a disc to open it: its sections, and
---  the settings for performing it.
--- ============================================================
--- a spinning disc: black vinyl, grooves, a shine and a two-colour label
-function F.Rec.makeDisc(parent, disc, px, x, y)
-    local r = F.Rec
-    local function mk(class, par, props)
-        local o = Instance.new(class)
-        for k, v in pairs(props) do o[k] = v end
-        o.Parent = par
-        Funk.done[o] = true
-        return o
-    end
-    local function round(o) mk("UICorner", o, { CornerRadius = UDim.new(0.5, 0) }) end
-    local btn = mk("TextButton", nil, {
-        Name = "Disc", Text = "", AutoButtonColor = false, BorderSizePixel = 0,
-        Size = UDim2.new(0, px, 0, px), Position = UDim2.new(0, x, 0, y),
-        BackgroundColor3 = Color3.fromRGB(14, 13, 18), BackgroundTransparency = 0,
-    })
-    round(btn)
-    mk("UIStroke", btn, { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = Color3.fromRGB(70, 66, 90),
-        Thickness = 2, Transparency = 0.2 })
-    for _, s in ipairs({ 0.92, 0.8, 0.68, 0.58 }) do
-        local g = mk("Frame", btn, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
-            Size = UDim2.new(s, 0, s, 0), BackgroundTransparency = 1, BorderSizePixel = 0 })
-        round(g)
-        mk("UIStroke", g, { Color = Color3.fromRGB(48, 46, 60), Thickness = 1, Transparency = 0.1 })
-    end
-    -- the shine: two bright wedges across from each other, so you can see it turn
-    local shine = mk("Frame", btn, { Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.new(1, 1, 1),
-        BackgroundTransparency = 0, BorderSizePixel = 0 })
-    round(shine)
-    mk("UIGradient", shine, { Rotation = 35, Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.2, 1), NumberSequenceKeypoint.new(0.3, 0.82),
-        NumberSequenceKeypoint.new(0.4, 1), NumberSequenceKeypoint.new(0.6, 1), NumberSequenceKeypoint.new(0.7, 0.82),
-        NumberSequenceKeypoint.new(0.8, 1), NumberSequenceKeypoint.new(1, 1) }) })
-    local label = mk("Frame", btn, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = UDim2.new(0.46, 0, 0.46, 0), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 })
-    round(label)
-    mk("UIGradient", label, { Rotation = 0, Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, r.ORANGE), ColorSequenceKeypoint.new(0.48, r.ORANGE),
-        ColorSequenceKeypoint.new(0.52, r.CYAN), ColorSequenceKeypoint.new(1, r.CYAN) }) })
-    mk("UIStroke", label, { Color = Color3.fromRGB(20, 18, 28), Thickness = 2, Transparency = 0 })
-    if px >= 90 then
-        local name = disc.name:gsub("^The ", "THE\n")
-        local t = mk("TextLabel", label, { Size = UDim2.new(0.9, 0, 0.62, 0), AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.new(0.5, 0, 0.5, 0), BackgroundTransparency = 1, Text = name,
-            Font = Enum.Font.FredokaOne, TextScaled = true, TextColor3 = Color3.new(1, 1, 1),
-            TextStrokeColor3 = Color3.fromRGB(20, 18, 28), TextStrokeTransparency = 0 })
-        mk("UITextSizeConstraint", t, { MaxTextSize = 15 })
-    end
-    local hole = mk("Frame", btn, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = UDim2.new(0, math.max(4, px * 0.05), 0, math.max(4, px * 0.05)),
-        BackgroundColor3 = Color3.fromRGB(14, 13, 18), BorderSizePixel = 0 })
-    round(hole)
-    table.insert(Funk.noSkin, btn)
-    btn.Parent = parent
-    return btn
-end
-
-function F.buildTab_Recreations(pages)
-    local pg = pages["🎬 RECREATIONS"]
-    local r = F.Rec
-    r.page = pg
-    r.sg = pg:FindFirstAncestorOfClass("ScreenGui")
-    local C = Color3.fromRGB
-    local GREY, OFF, ON = C(130, 130, 150), C(35, 35, 55), C(60, 190, 120)
-    local PINK, BLUE, YELLOW, GREEN, PURPLE = C(255, 80, 180), C(0, 200, 255), C(255, 220, 60), C(60, 220, 120), C(170, 110, 255)
-    local painters = {}
-
-    -- two views on one page; the one not showing waits in a hidden holder
-    local stash = Instance.new("Frame")
-    stash.Name = "RecHidden"
-    stash.Visible, stash.BackgroundTransparency = false, 1
-    stash.Size = UDim2.new(0, 0, 0, 0)
-    stash.ClipsDescendants = true
-    stash.Parent = pg
-    local views = { lib = {}, disc = {} }
-    local building
-    local function keep(o)
-        table.insert(views[building], o)
-        return o
-    end
-    local function showView(which)
-        for name, list in pairs(views) do
-            for _, o in ipairs(list) do
-                if o.Parent then o.Parent = (name == which) and pg or stash end
-            end
-        end
-        r.view = which
-        pg.CanvasPosition = Vector2.new(0, 0)
-        if r.refreshUI then r.refreshUI() end
-    end
-
-    local y = 8
-    local function label(text, x, w, h, col, ts, align)
-        return keep(F.makeLabel(pg, text, UDim2.new(0, x, 0, y), UDim2.new(0, w, 0, h), col, align or Enum.TextXAlignment.Left, ts))
-    end
-    local function title(text, col)
-        keep(F.makeDivider(pg, y, col))
-        label(text, 8, 380, 20, col, 12)
-        y = y + 30
-    end
-    local function help(text, h)
-        local l = label(text, 8, 388, h, GREY, 9)
-        l.TextWrapped = true
-        l.TextYAlignment = Enum.TextYAlignment.Top
-        y = y + h + 6
-        return l
-    end
-    local function button(text, x, w, h, bg, ts)
-        return keep(F.makeBtn(pg, text, UDim2.new(0, x, 0, y), UDim2.new(0, w, 0, h), bg or OFF, nil, ts or 10))
-    end
-    local function toggle(x, name, get, set, onCol)
-        local b = button("", x, 190, 28)
-        b.MouseButton1Click:Connect(function() set(not get()); r.refreshUI() end)
-        table.insert(painters, function()
-            b.Text = name .. (get() and ": ON" or ": OFF")
-            b.BackgroundColor3 = get() and (onCol or ON) or OFF
-        end)
-        return b
-    end
-    local col = 0
-    local function slider(text, minV, maxV, get, set, fmt, step)
-        local x = (col == 0) and 8 or 206
-        label(text, x, 138, 16, C(160, 160, 160), 9)
-        local v = keep(F.makeLabel(pg, "", UDim2.new(0, x + 138, 0, y), UDim2.new(0, 52, 0, 16), PINK, Enum.TextXAlignment.Right, 9))
-        F.regText(v)
-        local s = F.makeSlider(pg, UDim2.new(0, x, 0, y + 18), UDim2.new(0, 190, 0, 12), minV, maxV, get(), function(val)
-            if step then val = math.floor(val / step + 0.5) * step end
-            set(math.clamp(val, minV, maxV))
-            v.Text = string.format(fmt, step and math.floor(get() + 0.5) or get())
-        end)
-        keep(s.track)
-        table.insert(painters, function()
-            s.setValue(get(), false)
-            v.Text = string.format(fmt, step and math.floor(get() + 0.5) or get())
-        end)
-        if col == 1 then y = y + 40 end
-        col = 1 - col
-    end
-
-    -- ================= the shelf =================
-    building = "lib"
-    label("🎬 RECREATIONS", 8, 388, 20, YELLOW, 13)
-    y = y + 24
-    help("Fights from FNF, performed with your own character in time with the music. Click a disc to open it.", 28)
-    title("DISCS", r.ORANGE)
-    local discBtns = {}
-    local n = #r.DISCS
-    local size = 150
-    local gap = 24
-    local x0 = math.floor((404 - (n * size + (n - 1) * gap)) / 2)
-    for i, disc in ipairs(r.DISCS) do
-        local x = x0 + (i - 1) * (size + gap)
-        local d = keep(r.makeDisc(pg, disc, size, x, y))
-        table.insert(discBtns, d)
-        local total = 0
-        for _, s in ipairs(disc.songs) do total = total + s.len end
-        local yy = y
-        y = yy + size + 8
-        label(disc.name, x - 30, size + 60, 18, C(255, 255, 255), 14, Enum.TextXAlignment.Center)
-        y = y + 20
-        label(disc.by .. "  ·  " .. #disc.songs .. " sections  ·  " .. r.clock(total), x - 40, size + 80, 14, GREY, 9,
-            Enum.TextXAlignment.Center)
-        y = yy
-        d.MouseButton1Click:Connect(function()
-            r.disc = i
-            local songs = r.DISCS[i].songs
-            if r.song > #songs then r.song, r.fromPart = 1, 1 end
-            showView("disc")
-        end)
-        d.MouseEnter:Connect(function() d.Size = UDim2.new(0, size + 6, 0, size + 6); d.Position = UDim2.new(0, x - 3, 0, yy - 3) end)
-        d.MouseLeave:Connect(function() d.Size = UDim2.new(0, size, 0, size); d.Position = UDim2.new(0, x, 0, yy) end)
-    end
-    y = y + size + 48
-    help("▶ Click the disc", 14).TextXAlignment = Enum.TextXAlignment.Center
-
-    -- ================= one disc =================
-    building = "disc"
-    y = 8
-    local back = button("◀ DISCS", 8, 80, 26, OFF, 10)
-    back.MouseButton1Click:Connect(function() showView("lib") end)
-    local discName = label("", 96, 300, 26, YELLOW, 14)
-    y = y + 34
-    local small = keep(r.makeDisc(pg, r.DISCS[1], 64, 8, y))
-    local songLine = label("", 80, 316, 16, C(255, 255, 255), 10)
-    y = y + 18
-    local status = label("", 80, 316, 16, BLUE, 10)
-    F.regText(status)
-    y = y + 18
-    local musicLine = label("", 80, 316, 28, GREY, 9)
-    musicLine.TextWrapped = true
-    musicLine.TextYAlignment = Enum.TextYAlignment.Top
-    y = y + 36
-
-    local perform = button("", 8, 190, 34, ON, 12)
-    perform.MouseButton1Click:Connect(function() r.toggle() end)
-    table.insert(painters, function()
-        perform.Text = r.on and "■ STOP" or "▶ PERFORM"
-        perform.BackgroundColor3 = r.on and C(190, 45, 45) or ON
-    end)
-    label("KEY", 206, 30, 34, C(160, 160, 160), 10)
-    local keyBtn = button("", 238, 158, 34, C(25, 35, 48), 10)
-    keyBtn.MouseButton1Click:Connect(function()
-        if r.rebinding then return end
-        r.rebinding = true
-        keyBtn.Text = "press a key (Backspace: none)"
-        keyBtn.BackgroundColor3 = BLUE
-        local conn
-        conn = F.own(UserInputService.InputBegan:Connect(function(inp)
-            if inp.KeyCode and inp.KeyCode.Name ~= "Unknown" and not inp.KeyCode.Name:match("Mouse") then
-                conn:Disconnect()
-                local kn = inp.KeyCode.Name
-                r.key = (kn == "Backspace" or kn == "Escape") and "" or kn
-                keyBtn.Text = (r.key == "") and "NONE" or r.key
-                keyBtn.BackgroundColor3 = C(25, 35, 48)
-                r.refreshUI()
-                if Keys.refresh then Keys.refresh() end
-                -- the press that picked the key mustn't also start it
-                task.delay(0.15, function() r.rebinding = false end)
-            end
-        end))
-    end)
-    table.insert(painters, function()
-        if not r.rebinding then keyBtn.Text = (r.key == "") and "NONE" or r.key end
-    end)
-    y = y + 44
-
-    -- ── sections ──
-    title("SECTIONS", r.ORANGE)
-    help("Each section is one fight from the videos. Pick one, and where in it to start.", 16)
-    local songRows = {}
-    for i = 1, 6 do
-        local b = button("", 8, 388, 30, OFF, 10)
-        b.TextXAlignment = Enum.TextXAlignment.Left
-        b.MouseButton1Click:Connect(function()
-            if r.on then return end
-            local song = r.songOf(r.disc, i)
-            if song then r.song, r.fromPart = i, 1; r.refreshUI() end
-        end)
-        songRows[i] = { b = b, y = y }
-        y = y + 34
-    end
-    -- rows past the disc's last section fold away (and the rest of the page moves up)
-    local startFromLbl = label("START FROM", 8, 190, 16, C(160, 160, 160), 9)
-    y = y + 18
-    local chipArea = keep(Instance.new("Frame"))
-    chipArea.BackgroundTransparency = 1
-    chipArea.Position = UDim2.new(0, 8, 0, y)
-    chipArea.Size = UDim2.new(0, 388, 0, 60)
-    chipArea.Parent = pg
-    local chipsFor
-    local chips = {}
-    local function buildChips()
-        local song = r.songOf()
-        if chipsFor == song then return end
-        chipsFor = song
-        for _, c in ipairs(chips) do c:Destroy() end
-        chips = {}
-        if not song then return end
-        local cx, cy = 0, 0
-        for i, p in ipairs(song.parts) do
-            local w = math.floor(16 + #p[2] * 6.2)
-            if cx + w > 388 then cx, cy = 0, cy + 26 end
-            local c = F.makeBtn(chipArea, p[2], UDim2.new(0, cx, 0, cy), UDim2.new(0, w, 0, 22), OFF, nil, 9)
-            c.MouseButton1Click:Connect(function()
-                if r.on then return end
-                r.fromPart = i
-                r.refreshUI()
-            end)
-            chips[i] = c
-            cx = cx + w + 4
-        end
-        chipArea.Size = UDim2.new(0, 388, 0, cy + 22)
-    end
-    y = y + 84
-
-    -- everything after this point moves up when the disc has fewer sections
-    local tailStart = #views.disc + 1
-
-    -- ── your side ──
-    title("YOUR SIDE", r.CYAN)
-    help("Both sides come from the same chart, so two of you on opposite sides fight each other: one picks BOYFRIEND, the other MATT, and you both press PERFORM together.", 40)
-    local sideBtns = {}
-    for i, side in ipairs({ "BF", "MATT" }) do
-        local b = button("", (i == 1) and 8 or 206, 190, 30, OFF, 11)
-        b.MouseButton1Click:Connect(function()
-            if r.on then return end
-            r.role = side
-            r.refreshUI()
-        end)
-        sideBtns[side] = b
-    end
-    table.insert(painters, function()
-        local _, disc = r.songOf()
-        for side, b in pairs(sideBtns) do
-            b.Text = disc and disc.sides[side] or side
-            b.BackgroundColor3 = (r.role == side) and ((side == "MATT") and r.ORANGE or r.CYAN) or OFF
-        end
-    end)
-    y = y + 40
-
-    -- ── timing ──
-    title("TIMING", PINK)
-    help("PERFORM counts down, then says GO!: start your music right then. If the moves come early or late, nudge SYNC (it works while you perform, too).", 28)
-    col = 0
-    slider("COUNTDOWN (s)", 0, 5, function() return r.countdown end, function(v) r.countdown = v end, "%d", 1)
-    slider("SYNC (s, + = sooner)", -1, 1, function() return r.offset end, function(v)
-        if math.abs(v) < 0.02 then v = 0 end
-        r.offset = v
-    end, "%+.2f", nil)
-    local later = button("◀ MOVES LATER", 8, 125, 26, OFF, 9)
-    later.MouseButton1Click:Connect(function() r.offset = math.clamp(r.offset - 0.05, -1, 1); r.refreshUI() end)
-    local sooner = button("MOVES SOONER ▶", 137, 125, 26, OFF, 9)
-    sooner.MouseButton1Click:Connect(function() r.offset = math.clamp(r.offset + 0.05, -1, 1); r.refreshUI() end)
-    local zero = button("SYNC 0", 266, 130, 26, OFF, 9)
-    zero.MouseButton1Click:Connect(function() r.offset = 0; r.refreshUI() end)
-    y = y + 34
-    toggle(8, "THEN NEXT SECTION", function() return r.nextSong end, function(v) r.nextSong = v end)
-    y = y + 38
-
-    -- ── moves ──
-    title("MOVES  ·  EVERYONE SEES", GREEN)
-    help("Your character really moves: dashes, dodges, the loop around them. Never faster than 40 studs a second, and walls, ledges and your opponent (the target in your settings) stop it. Each move also strikes one of your arrow poses.", 40)
-    col = 0
-    slider("TOP SPEED (studs/s)", 10, 40, function() return r.speed end, function(v) r.speed = v end, "%d", 1)
-    slider("MOVE SIZE %", 50, 150, function() return r.size end, function(v) r.size = v end, "%d", 5)
-    slider("AREA (studs from start)", 4, 20, function() return r.area end, function(v) r.area = v end, "%d", 1)
-    col = 0
-    y = y + 40
-    toggle(8, "FACE MY OPPONENT", function() return r.face end, function(v) r.face = v end)
-    toggle(206, "ARROW POSES", function() return r.arrows end, function(v)
-        r.arrows = v
-        if not v then r.unstrike() end
-    end)
-    y = y + 36
-    label("WHICH POSE EACH MOVE STRIKES (click to change)", 8, 388, 16, C(160, 160, 160), 9)
-    y = y + 18
-    for i, kind in ipairs(r.MAP_ORDER) do
-        local cx = 8 + ((i - 1) % 3) * 130
-        local b = keep(F.makeBtn(pg, "", UDim2.new(0, cx, 0, y + math.floor((i - 1) / 3) * 28), UDim2.new(0, 126, 0, 24), OFF, nil, 9))
-        b.MouseButton1Click:Connect(function()
-            local cur = r.map[kind]
-            local nextOne = r.MAP_CHOICES[1]
-            for j, c in ipairs(r.MAP_CHOICES) do
-                if c == cur then nextOne = r.MAP_CHOICES[j % #r.MAP_CHOICES + 1] end
-            end
-            r.map[kind] = nextOne
-            r.refreshUI()
-        end)
-        table.insert(painters, function()
-            local v = r.map[kind]
-            b.Text = kind .. ":  " .. v
-            b.BackgroundColor3 = (v == "NONE") and OFF or C(40, 70, 60)
-        end)
-    end
-    y = y + 4 * 28 + 6
-
-    -- ── look ──
-    title("LOOK  ·  ONLY YOU SEE", PURPLE)
-    help("Drawn on your screen only (and your recordings): the fighting poses bent onto your joints, the afterimages on dashes, and your camera kicking on hits.", 28)
-    toggle(8, "FIGHTING POSES", function() return r.poses end, function(v) r.poses = v end, PURPLE)
-    toggle(206, "AFTERIMAGES", function() return r.ghosts end, function(v) r.ghosts = v end, PURPLE)
-    y = y + 34
-    toggle(8, "CAMERA HITS", function() return r.camHits end, function(v) r.camHits = v end, PURPLE)
-    y = y + 40
-    local tailEnd = #views.disc
-
-    -- the list of sections is as long as the disc: fold the spare rows
-    -- away and move everything under them up to fit
-    local shift = 0
-    local function layout()
-        local _, disc = r.songOf()
-        local count = disc and #disc.songs or 0
-        local newShift = -(6 - count) * 34
-        local d = newShift - shift
-        if d == 0 then return end
-        for i = 1, 6 do
-            local row = songRows[i].b
-            row.Visible = (i <= count)
-        end
-        local function move(o)
-            local p = o.Position
-            o.Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset + d)
-        end
-        move(startFromLbl)
-        move(chipArea)
-        for i = tailStart, tailEnd do move(views.disc[i]) end
-        shift = newShift
-    end
-
-    table.insert(painters, function()
-        layout()
-        local song, disc = r.songOf()
-        if not (song and disc) then return end
-        discName.Text = disc.name
-        for i, row in ipairs(songRows) do
-            local s = disc.songs[i]
-            if s then
-                row.b.Text = string.format("  %d   %s      %d BPM  ·  %s  ·  %d parts", i, s.name, math.floor(s.bpm + 0.5),
-                    r.clock(s.len), #s.parts)
-                row.b.BackgroundColor3 = (i == r.song) and r.ORANGE:Lerp(C(35, 35, 55), 0.35) or OFF
-            end
-        end
-        buildChips()
-        for i, c in ipairs(chips) do
-            c.BackgroundColor3 = (i == r.fromPart) and r.CYAN:Lerp(C(35, 35, 55), 0.35) or OFF
-        end
-        songLine.Text = disc.by .. "  ·  " .. song.name
-        local part = song.parts[r.fromPart] or song.parts[1]
-        local at = (part[1] > 0) and (song.first + part[1] * r.period(song)) or 0
-        musicLine.Text = (part[1] > 0)
-            and ("From " .. part[2] .. ": have your music at " .. r.clock(at) .. " when it says GO!")
-            or "From the top: start your music when it says GO!"
-    end)
-
-    -- what it's doing right now
-    local function statusText()
-        local song = r.songOf()
-        if r.rebinding then return "press the key you want" end
-        if r.phase == "COUNT" then
-            return string.format("GET READY · music on GO! in %d", math.max(0, math.ceil(r.t0 - os.clock())))
-        end
-        if r.phase == "PLAY" and song then
-            local t = os.clock() - r.t0 + r.startAt + r.offset
-            local beat = math.max(0, math.floor((t - song.first) / r.period(song)))
-            local part = r.partAt(song, beat)
-            return string.format("PLAYING · %s · %s / %s%s", part, r.clock(t), r.clock(song.len),
-                r.stuck and " · blocked" or "")
-        end
-        if r.phase == "HOME" then return "walking back to your spot" end
-        if r.status ~= "" then return r.status end
-        local _, disc = r.songOf()
-        return "READY · you play " .. ((disc and disc.sides[r.role]) or r.role)
-    end
-
-    r.refreshUI = function()
-        if not pg.Parent then return end
-        for _, p in ipairs(painters) do pcall(p) end
-    end
-
-    -- start on the shelf
-    for _, o in ipairs(views.disc) do o.Parent = stash end
-    r.view = "lib"
-    r.refreshUI()
-
-    -- the discs turn (faster while you perform)
-    local spin = 0
-    F.own(RunService.Heartbeat:Connect(function(dt)
-        if not pg.Parent then return end
-        spin = (spin + dt * (r.on and 150 or 30)) % 360
-        for _, d in ipairs(discBtns) do
-            if r.view == "lib" and F.vizShown(d) then d.Rotation = spin end
-        end
-        if r.view == "disc" and F.vizShown(small) then small.Rotation = spin end
-    end))
-    task.spawn(function()
-        local wasOn
-        while F.alive do
-            if not pg.Parent then break end
-            if r.view == "disc" and F.vizShown(status) then
-                status.Text = statusText()
-                status.TextColor3 = (r.phase == "PLAY") and ((r.role == "MATT") and r.ORANGE or r.CYAN)
-                    or (r.phase == "COUNT" and YELLOW or BLUE)
-            end
-            if wasOn ~= r.on then
-                wasOn = r.on
-                r.refreshUI()
-            end
-            task.wait(0.1)
         end
     end)
 end
@@ -20750,7 +18911,7 @@ function F.buildTab_Fly(pages)
             if Fly.enabled then
                 local how
                 if Air.on then
-                    how = "air combat with " .. (Air.foe and Air.foe.DisplayName or "your opponent")
+                    how = "aerial fight with " .. (Air.foe and Air.foe.DisplayName or "your opponent")
                 elseif Fly.layout == "SIDE" then
                     how = "side to side: facing the screen"
                 elseif Fly.facing ~= "" then
@@ -20855,7 +19016,7 @@ function F.buildTab_Fly(pages)
             local list = Copy.knownList(tgt)
             cpLbl.Text = (on and "copying " or "copies ") .. tgt.DisplayName
                 .. " — their arrows pose you and fly you. Calibrated: "
-                .. ((#list > 0) and table.concat(list, " ") or "none yet (CALIBRATE is in AIR COMBAT below)")
+                .. ((#list > 0) and table.concat(list, " ") or "none yet (CALIBRATE is in the COPY tab)")
         else
             cpLbl.Text = "COPY THEIR ARROWS: pick who you fly with above first"
         end
@@ -20897,11 +19058,11 @@ function F.buildTab_Fly(pages)
 end
 
 -- ============================================================
--- ── FLY TAB: AIR COMBAT ──
+-- ── FLY TAB: AERIAL FIGHT ──
 -- ============================================================
 -- ============================================================
 -- ── FLY TAB: FLY WITH (player search) ──
--- Who you fly with: FACE TO FACE faces them, AIR COMBAT fights them and
+-- Who you fly with: FACE TO FACE faces them, AERIAL FIGHT fights them and
 -- COPY THEIR ARROWS copies them. Nobody picked: your FNF opponent.
 -- ============================================================
 function Fly.pickWith(p)
@@ -20949,7 +19110,7 @@ function F.buildFlyWith(pg, y)
     local function paintWho()
         local p = Fly.who()
         if p and p == Fly.withPlr then
-            whoLbl.Text = "flying with " .. p.DisplayName .. " (@" .. p.Name .. "): you face them, AIR COMBAT fights them, COPY THEIR ARROWS copies them"
+            whoLbl.Text = "flying with " .. p.DisplayName .. " (@" .. p.Name .. "): you face them, AERIAL FIGHT fights them, COPY THEIR ARROWS copies them"
             whoLbl.TextColor3 = C(120,220,255)
         elseif p then
             whoLbl.Text = "nobody picked: using your FNF opponent, " .. p.DisplayName
@@ -21009,74 +19170,84 @@ end
 function F.buildAirSection(pg, y)
     local C = Color3.fromRGB
     local ORANGE = C(255, 150, 60)
+    local GREY = C(130, 130, 150)
 
     F.makeDivider(pg, y, ORANGE); y = y + 6
-    local title = F.makeLabel(pg, "AIR COMBAT", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,20), ORANGE, Enum.TextXAlignment.Left, 12)
+    local title = F.makeLabel(pg, "AERIAL FIGHT", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,20), ORANGE, Enum.TextXAlignment.Left, 12)
     title.Font = Enum.Font.GothamBold
     y = y + 24
     local function note(str, h)
-        local l = F.makeLabel(pg, str, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,h), C(130,130,150), Enum.TextXAlignment.Left, 9)
+        local l = F.makeLabel(pg, str, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,h), GREY, Enum.TextXAlignment.Left, 9)
         l.TextWrapped = true
         l.TextYAlignment = Enum.TextYAlignment.Top
         y = y + h + 4
         return l
     end
-    note("Hand-to-hand in the air with who you fly with (FLY WITH, else your FNF opponent), for RP: nobody takes real damage, the health bars are only on your screen. Your notes are jabs, their notes hit you and knock you back. Hit the same arrow at the same moment and it's a CLASH: you teleport somewhere else mid-air (them too, if they run this script). Lose and you're KO'd mid-air, then you fall.", 74)
+    local function head(str, col)
+        local l = F.makeLabel(pg, str, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,18), col, Enum.TextXAlignment.Left, 11)
+        l.Font = Enum.Font.GothamBold
+        y = y + 22
+    end
+    note("A fight in the air with who you fly with (FLY WITH, else your FNF opponent). Nobody takes damage. You charge at them again and again: hit a pose right as you reach them and your hit lands. Miss it and you're knocked back. If they hit a pose at that same moment too, it's a CLASH and you vibrate in the air. AUTO CRUISE carries the fight across the sky. Nothing pops up on your screen: it's all shown here.", 78)
+    note("EVERYONE SEES your charges, knockbacks, vibrating and cruising (40 studs a second at most, all of it together). ONLY YOU SEE the flashes and camera kicks. They charge, vibrate and cruise too only if they run this.", 44)
 
     local fightBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,388,0,32), C(35,35,55), nil, 11)
     fightBtn.MouseButton1Click:Connect(function() Air.toggle() end)
     y = y + 38
-    local status = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,30), C(160,160,180), Enum.TextXAlignment.Left, 9)
-    status.TextWrapped = true
-    status.TextYAlignment = Enum.TextYAlignment.Top
-    y = y + 34
+    local lines = {}
+    for i = 1, 3 do
+        local l = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,14), C(160,160,180), Enum.TextXAlignment.Left, 9)
+        l.TextTruncate = Enum.TextTruncate.AtEnd
+        lines[i] = l
+        y = y + 15
+    end
+    y = y + 6
 
+    local PHASE = {
+        SPACE  = "backing off",
+        CHARGE = "CHARGING: hit a pose as you reach them",
+        IMPACT = "reached them",
+        KNOCK  = "KNOCKED BACK",
+        CLASH  = "CLASH: vibrating",
+    }
     local function paintStatus()
+        local s = Air.stats
+        local counts = string.format("on time %d  ·  missed %d  ·  clashes %d", s.onTime, s.missed, s.clashes)
+        if Air.last ~= "" then counts = counts .. "  |  last: " .. Air.last end
         if Air.on then
-            local st = (Air.state == "INTRO" and "get ready") or (Air.state == "KO" and "K.O.") or "fighting"
-            status.Text = string.format("%s %s  |  round %d  |  you %d%%  ·  them %d%%  |  rounds won %d - %d",
-                st, Air.foe and Air.foe.DisplayName or "", Air.round,
-                math.floor(Air.hpMe * 100 + 0.5), math.floor(Air.hpThem * 100 + 0.5), Air.winsMe, Air.winsThem)
-            status.TextColor3 = ORANGE
-        elseif Fly.who() then
-            status.Text = "ready — you'd fight " .. Fly.who().DisplayName .. ". START FIGHT takes off too if you're not flying."
-            status.TextColor3 = C(130,130,150)
+            local ph = PHASE[Air.phase] or Air.phase
+            if Air.phase == "SPACE" then
+                ph = string.format("backing off: next charge in %.1f s", math.max(0, Air.gap - (os.clock() - Air.phaseT)))
+            end
+            lines[1].Text = (Air.foe and Air.foe.DisplayName or "") .. "  |  " .. ph
+            lines[1].TextColor3 = (Air.phase == "CHARGE" or Air.phase == "IMPACT") and C(80,200,255)
+                or (Air.phase == "KNOCK" and C(255,70,70)) or (Air.phase == "CLASH" and C(255,220,80)) or ORANGE
+            local fr, me = Air.foeRoot(), Fly.root
+            local d = (fr and me and me.Parent) and (fr.Position - me.Position).Magnitude or 0
+            local spd = (me and me.Parent) and me.AssemblyLinearVelocity.Magnitude or 0
+            lines[2].Text = string.format("%.1f studs apart  ·  you move %.0f studs/s  ·  %s", d, spd,
+                (Air.cruise and Air.cruiseSpeed > 0) and string.format("cruising %.0f studs/s", Air.cruiseSpeed) or "not cruising")
+            lines[2].TextColor3 = C(160,160,180)
+            lines[3].Text = counts
+            lines[3].TextColor3 = C(160,160,180)
         else
-            status.Text = "pick who you fly with (FLY WITH, top of this tab), then START FIGHT"
-            status.TextColor3 = C(130,130,150)
+            local who = Fly.who()
+            lines[1].Text = who and ("ready: you'd fight " .. who.DisplayName .. ". START takes off too if you're not flying.")
+                or "pick who you fly with (FLY WITH, top of this tab), then START"
+            lines[1].TextColor3 = GREY
+            lines[2].Text = Air.msg
+            lines[2].TextColor3 = (Air.msg:sub(1, 4) == "pick" or Air.msg:sub(1, 5) == "could") and C(255,160,40) or GREY
+            lines[3].Text = (s.onTime + s.missed + s.clashes > 0) and ("last fight: " .. counts) or ""
+            lines[3].TextColor3 = GREY
         end
     end
     task.spawn(function()
         while F.alive do
-            task.wait(0.25)
-            if not status.Parent then break end
+            task.wait(0.1)
+            if not fightBtn.Parent then break end
             paintStatus()
         end
     end)
-
-    -- rounds
-    F.makeLabel(pg, "ROUNDS", UDim2.new(0,8,0,y), UDim2.new(0,80,0,26), C(160,160,160), Enum.TextXAlignment.Left, 10)
-    local roundBtns = {}
-    local function paintRounds()
-        for n, b in pairs(roundBtns) do
-            b.BackgroundColor3 = (Air.rounds == n) and ORANGE or C(35,35,55)
-        end
-    end
-    for i, n in ipairs({ 1, 3, 5 }) do
-        local b = F.makeBtn(pg, (n == 1) and "1 ROUND" or ("BEST OF " .. n),
-            UDim2.new(0, 84 + (i - 1) * 106, 0, y), UDim2.new(0, 100, 0, 26), C(35,35,55), nil, 9)
-        b.MouseButton1Click:Connect(function()
-            if Air.on then
-                F.notify("Change the rounds between fights", "warn")
-                return
-            end
-            Air.rounds = n
-            paintRounds()
-        end)
-        roundBtns[n] = b
-    end
-    paintRounds()
-    y = y + 32
 
     local function toggle(x, w, key, onTxt, offTxt)
         local b = F.makeBtn(pg, "", UDim2.new(0,x,0,y), UDim2.new(0,w,0,26), C(35,35,55), nil, 9)
@@ -21090,90 +19261,65 @@ function F.buildAirSection(pg, y)
             paint()
         end)
     end
-    local function slider(key, label, minV, maxV, fmt)
+    local function slider(key, label, fmt)
+        local lim = Air.LIMITS[key]
         F.makeLabel(pg, label, UDim2.new(0,8,0,y), UDim2.new(0,270,0,18), C(160,160,160), Enum.TextXAlignment.Left, 10)
         local vlbl = F.makeLabel(pg, string.format(fmt, Air[key]), UDim2.new(0,286,0,y), UDim2.new(0,110,0,18),
             ORANGE, Enum.TextXAlignment.Right, 10)
         F.regText(vlbl)
-        F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), minV, maxV, Air[key], function(val)
-            Air[key] = val
-            vlbl.Text = string.format(fmt, val)
+        F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), lim[1], lim[2], Air[key], function(val)
+            Air[key] = math.clamp(val, lim[1], lim[2])
+            vlbl.Text = string.format(fmt, Air[key])
         end)
         y = y + 44
     end
 
-    slider("damage",   "DAMAGE PER HIT (% of a bar)",    1, 20, "%.0f%%")
-    slider("dashDist", "JAB DASH (studs at them)",       0, 8, "%.1f")
-    slider("knock",    "KNOCKBACK WHEN THEY HIT (studs)", 0, 6, "%.1f")
-    slider("koHold",   "KO POSE BEFORE YOU FALL (s)",    0.5, 3, "%.1f")
-
-    toggle(8, 190, "circle", "CIRCLE EACH OTHER: ON", "CIRCLE EACH OTHER: OFF")
-    toggle(206, 190, "keepClose", "KEEP CLOSE: ON", "KEEP CLOSE: OFF")
+    head("AUTO CRUISE", C(80,200,255))
+    toggle(8, 388, "cruise", "AUTO CRUISE: ON (the fight travels through the air)", "AUTO CRUISE: OFF (you fight in one place)")
     y = y + 30
-    slider("circleSpeed", "CIRCLING SPEED (degrees/s)", 2, 30, "%.0f")
-    slider("maxDist",     "KEEP CLOSE: FURTHEST AWAY (studs)", 10, 60, "%.0f")
+    slider("cruiseSpeed", "CRUISE SPEED (studs/s)", "%.0f")
+    slider("cruiseTurn",  "CRUISE TURN (degrees/s, 0 = straight)", "%.0f")
+    note("Two of you cruising go the same way at the same speed if you set the same CRUISE SPEED and TURN. If they don't run this, you cruise around them.", 30)
 
-    -- clash
-    local t2 = F.makeLabel(pg, "CLASH", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,18), C(255,220,80), Enum.TextXAlignment.Left, 11)
-    t2.Font = Enum.Font.GothamBold
-    y = y + 22
-    toggle(8, 388, "sameArrow", "CLASH NEEDS THE SAME ARROW: ON", "CLASH NEEDS THE SAME ARROW: OFF (any notes at once)")
+    head("SPEEDS", C(255,80,180))
+    slider("chargeSpeed", "CHARGE SPEED (studs/s)", "%.0f")
+    slider("backSpeed",   "BACK-OFF SPEED (studs/s)", "%.0f")
+    slider("knockSpeed",  "KNOCKBACK SPEED (studs/s)", "%.0f")
+
+    head("THE FIGHT", ORANGE)
+    slider("fightDist", "FIGHTING DISTANCE (studs apart)", "%.0f")
+    slider("knock",     "KNOCKBACK WHEN YOU MISS (studs)", "%.1f")
+    slider("gap",       "TIME BETWEEN CHARGES (s)", "%.1f")
+    slider("window",    "TIMING WINDOW, EARLY OR LATE (s)", "%.2f")
+    slider("clashTime", "CLASH TIME (s)", "%.1f")
+    slider("shake",     "CLASH VIBRATION", "%.0f%%")
+    toggle(8, 190, "flashes", "FLASHES: ON", "FLASHES: OFF")
+    toggle(206, 190, "camKick", "CAMERA KICK: ON", "CAMERA KICK: OFF")
     y = y + 30
-    slider("clashWindow", "HOW CLOSE TOGETHER COUNTS AS AT ONCE (s)", 0.05, 0.4, "%.2f")
-    slider("tpDist",      "CLASH TELEPORT, AT MOST (studs)", 4, 16, "%.0f")
 
-    local teachBtn = F.makeBtn(pg, "CALIBRATE THEIR ARROWS", UDim2.new(0,8,0,y), UDim2.new(0,190,0,26), C(35,35,55), nil, 9)
-    teachBtn.MouseButton1Click:Connect(function() Air.startTeach() end)
-    local teachLbl = F.makeLabel(pg, "", UDim2.new(0,206,0,y), UDim2.new(0,190,0,26), C(160,160,180), Enum.TextXAlignment.Left, 9)
-    teachLbl.TextWrapped = true
-    y = y + 30
-    note("To clash on the same arrow, the script has to know which arrow each of their poses is. It knows when they use the same animations as your binds. For anything else press CALIBRATE (the COPY tab shares it) and have them hit LEFT, DOWN, UP, RIGHT once each, in that order. An arrow it can't tell clashes on timing alone.", 62)
-
-    -- animations
-    local t3 = F.makeLabel(pg, "ANIMATIONS", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,18), C(255,80,180), Enum.TextXAlignment.Left, 11)
-    t3.Font = Enum.Font.GothamBold
-    y = y + 22
-    local function idBox(x, w, key, label)
-        F.makeLabel(pg, label, UDim2.new(0,x,0,y), UDim2.new(0,w,0,14), C(160,160,160), Enum.TextXAlignment.Left, 9)
-        local box = F.makeBox(pg, UDim2.new(0,x,0,y+16), UDim2.new(0,w,0,26), "pose / default", Air[key])
-        box.TextSize = 10
-        box.FocusLost:Connect(function()
-            Air[key] = box.Text:match("%d+") or ""
-            box.Text = Air[key]
-        end)
-    end
-    idBox(8,   91, "jabLEFT",  "LEFT JAB")
-    idBox(107, 91, "jabDOWN",  "DOWN JAB")
-    idBox(206, 91, "jabUP",    "UP JAB")
-    idBox(305, 91, "jabRIGHT", "RIGHT JAB")
-    y = y + 48
-    idBox(8,   124, "hitAnim", "GETTING HIT")
-    idBox(140, 124, "koAnim",  "KO POSE")
-    idBox(272, 124, "winAnim", "WINNING A ROUND")
-    y = y + 48
-    note("Paste animation IDs. A blank jab plays that arrow's normal pose. Blank GETTING HIT and KO POSE use your character's own fall animation (arms flung up), and blank WINNING uses its cheer — those play in any game. Other IDs only play in a game if Roblox or that game's owner made them.", 52)
+    F.makeLabel(pg, "GETTING HIT", UDim2.new(0,8,0,y), UDim2.new(0,124,0,14), C(160,160,160), Enum.TextXAlignment.Left, 9)
+    local box = F.makeBox(pg, UDim2.new(0,8,0,y+16), UDim2.new(0,124,0,26), "fall / default", Air.hitAnim)
+    box.TextSize = 10
+    box.FocusLost:Connect(function()
+        Air.hitAnim = box.Text:match("%d+") or ""
+        box.Text = Air.hitAnim
+    end)
+    local hl = F.makeLabel(pg, "Plays when you're knocked back. Blank: your character's own fall animation, which plays in any game. Other IDs only play if Roblox or the game's owner made them.",
+        UDim2.new(0,140,0,y), UDim2.new(0,256,0,56), GREY, Enum.TextXAlignment.Left, 9)
+    hl.TextWrapped = true
+    hl.TextYAlignment = Enum.TextYAlignment.Top
+    y = y + 60
+    note("Only your first pose of each charge counts, so pressing early is a miss too. Your poses don't move you while you fight. It reads their poses from the animations their character plays, and allows for both your pings.", 44)
 
     Air.refreshUI = function()
         if not fightBtn.Parent then return end
-        fightBtn.Text = Air.on and "STOP FIGHT" or "START FIGHT"
+        fightBtn.Text = Air.on and "STOP AERIAL FIGHT" or "START AERIAL FIGHT"
         fightBtn.BackgroundColor3 = Air.on and C(200,90,40) or C(35,35,55)
-        local cal = Copy.calib
-        local list = Copy.knownList(Fly.who())
-        if cal and cal.plr == Fly.who() then
-            teachLbl.Text = "waiting for their " .. tostring(cal.left[1]) .. "…"
-            teachLbl.TextColor3 = C(255,220,80)
-        elseif #list > 0 then
-            teachLbl.Text = "calibrated: " .. table.concat(list, " ")
-            teachLbl.TextColor3 = C(60,190,120)
-        else
-            teachLbl.Text = "not calibrated"
-            teachLbl.TextColor3 = C(130,130,150)
-        end
         paintStatus()
     end
     Air.refreshUI()
+    return y
 end
-
 -- ============================================================
 -- ── FALL TAB ──
 -- ============================================================
@@ -22124,7 +20270,7 @@ function F.buildTab_Copy(pages)
         Copy.redraw()
     end)
     y = y + 34
-    local arrowHelp = F.makeLabel(pg, "ARROWS has to know which of their poses is which arrow. Poses that match your own binds work already. For the rest press CALIBRATE and have them hit LEFT, DOWN, UP, RIGHT once each, in that order (AIR COMBAT shares it). SWAP L/R: their LEFT is your RIGHT, so face to face you both go the same way. WALK TOO, SAME FRAME and COPY SPEED are for EXACT.",
+    local arrowHelp = F.makeLabel(pg, "ARROWS has to know which of their poses is which arrow. Poses that match your own binds work already. For the rest press CALIBRATE and have them hit LEFT, DOWN, UP, RIGHT once each, in that order. SWAP L/R: their LEFT is your RIGHT, so face to face you both go the same way. WALK TOO, SAME FRAME and COPY SPEED are for EXACT.",
         UDim2.new(0,8,0,y), UDim2.new(1,-16,0,62), C(130,130,150), Enum.TextXAlignment.Left, 9)
     arrowHelp.TextWrapped = true
     arrowHelp.TextYAlignment = Enum.TextYAlignment.Top
@@ -23072,7 +21218,7 @@ function F.buildGUI()
     tabBar.BackgroundTransparency = 1
     tabBar.BorderSizePixel = 0; tabBar.ZIndex = 2; tabBar.Parent = main
     local tabGrid = Instance.new("UIGridLayout")
-    tabGrid.CellSize = UDim2.new(1/7, -4, 0, 27)
+    tabGrid.CellSize = UDim2.new(1/6, -4, 0, 27)
     tabGrid.CellPadding = UDim2.new(0, 4, 0, 5)
     tabGrid.SortOrder = Enum.SortOrder.LayoutOrder
     tabGrid.HorizontalAlignment = Enum.HorizontalAlignment.Center
@@ -23088,7 +21234,7 @@ function F.buildGUI()
     contentArea.Parent = main
     Funk.makeSweep(contentArea)
 
-    local tabNames   = { "📋 BINDS", "👯 COPY", "💪 ARMS", "😮 FACE", "✂ CUTTER", "🎥 CAM", "✈ FLY", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS", "🎬 RECREATIONS" }
+    local tabNames   = { "📋 BINDS", "👯 COPY", "💪 ARMS", "😮 FACE", "✂ CUTTER", "🎥 CAM", "✈ FLY", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
     local pages      = {}
     local tabButtons = {}
 
@@ -23112,10 +21258,6 @@ function F.buildGUI()
         tb.BorderSizePixel = 0; tb.AutoButtonColor = false
         tb.Parent = tabBar
         Funk.dressTab(tb, i)
-        tb.TextScaled = true
-        local fitText = Instance.new("UITextSizeConstraint")
-        fitText.MaxTextSize, fitText.MinTextSize = 13, 7
-        fitText.Parent = tb
         Funk.paintTab(tb, i == 1, true)
 
         tabButtons[name] = tb
@@ -23140,7 +21282,6 @@ function F.buildGUI()
         { "CUTTER", F.buildTab_Cutter }, { "CAM", F.buildTab_Cam }, { "FLY", F.buildTab_Fly },
         { "FALL", F.buildTab_Fall }, { "FX", F.buildTab_FX }, { "RESULT", F.buildTab_Result },
         { "SHOW", F.buildTab_Show }, { "SETTINGS", F.buildTab_Settings },
-        { "RECREATIONS", F.buildTab_Recreations },
     }) do
         local okTab, tabErr = pcall(tab[2], pages)
         if not okTab then
@@ -23209,7 +21350,7 @@ function F.teardown()
     pcall(function() if Fly.enabled then Fly.stop() end end)
     pcall(function() if Fall.on then Fall.stop() end end)
     pcall(Fall.unbindShake)
-    pcall(function() Air.stop(); Air.unbindFoe(); Air.dropHud() end)
+    pcall(function() Air.stop(); Air.unbindFoe(); Air.stopAnims(0) end)
     pcall(function() Copy.setTarget(nil) end)
     pcall(Vid.stopStage)
     pcall(Vid.stop)
@@ -23222,7 +21363,6 @@ function F.teardown()
     pcall(F.restoreFace)
     pcall(F.Face.look, false)
     pcall(F.Face.rest)
-    pcall(F.Rec.clear)
     pcall(Sil.clearAll)
     pcall(function() if spacing then spacing:Destroy(); spacing = nil end end)
     pcall(F.stopWatchingTargetAnims)
