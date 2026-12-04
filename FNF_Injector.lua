@@ -33,6 +33,19 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.9.1
+      * The box at the end of a slider has no limits now: type a number
+        past either end and that's the setting (the slider sits at its
+        end). Some keep limits, for the speed and no-teleport rules:
+        FLING SPEED, UPWARD KICK, TUMBLE, FALL SPEED, FLY SPEED, HOW FAR
+        A POSE MOVES YOU, the AERIAL FIGHT speeds (40 at most), the AIR
+        TUG speed, PUSH PER HIT / DOUBLE-NOTE POWER / MOMENTUM CAP,
+        STEP-UP HOP, JUMP GRAVITY, GRAB RADIUS and YOUR SCALE. A few
+        keep limits so nothing breaks: the face sliders (Roblox only
+        takes 0 to 1), FREEZE AT %, the mobile ARROW SIZE, MENU SIZE
+        (0.3x to 1.6x) and ROUTE seconds (5 to 1200). Typed settings
+        stay after you load your save.
+
     v7.9.0
       * NEW: every slider has an empty box at its end. Type a number and
         press Enter (or click away): the slider goes there and the box
@@ -431,7 +444,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.9.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.9.1"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -3996,7 +4009,7 @@ function Save.apply(d, silentUi)
             end
         end
         Copy.learned = learned
-        Copy.speed = math.clamp(Copy.speed, 0.25, 2)
+        Copy.speed = F.sliderFree(Copy.speed, 0.25) or 1
     end)
     sec("hold",    function() copyInto(Hold, d.hold) end)
     sec("pose",    function() copyInto(Pose, d.pose, { cache = true, owner = true }) end)
@@ -4027,12 +4040,12 @@ function Save.apply(d, silentUi)
     end)
     sec("spacing", function()
         copyInto(SPACING, d.spacing)
-        SPACING.quarter = math.clamp(SPACING.quarter, 0.05, 0.45)
-        SPACING.hop = math.clamp(SPACING.hop, 0, 2)
-        SPACING.theyStop = math.clamp(SPACING.theyStop, 0.2, 3)
-        SPACING.shakeAt = math.clamp(SPACING.shakeAt, 1, 8)
-        SPACING.shakeSize = math.clamp(SPACING.shakeSize, 0, 100)
-        SPACING.shakeWithin = math.clamp(SPACING.shakeWithin, 0.5, 10)
+        SPACING.quarter = F.sliderFree(SPACING.quarter, 0.05) or 0.25
+        SPACING.hop = math.clamp(tonumber(SPACING.hop) or 0, 0, 2)
+        SPACING.theyStop = F.sliderFree(SPACING.theyStop, 0.2) or 0.6
+        SPACING.shakeAt = F.sliderFree(SPACING.shakeAt, 1) or 4
+        SPACING.shakeSize = F.sliderFree(SPACING.shakeSize, 0) or 60
+        SPACING.shakeWithin = F.sliderFree(SPACING.shakeWithin, 0.5) or 4
         SPACING.tryUntil = 0
     end)
     sec("chaos",   function() copyInto(Chaos, d.chaos, { enabled = true }) end)
@@ -4118,15 +4131,15 @@ function Save.apply(d, silentUi)
         proximityBlockDist       = num(f.proximityDist, proximityBlockDist)
         proximityBlockEnabled    = pick(f.proximityOn, proximityBlockEnabled)
         if type(f.rpMode) == "boolean" then rpModeEnabled = f.rpMode end
-        rpMoveStep    = math.clamp(num(f.rpMove, rpMoveStep), 0.5, 5)
-        rpRetreatStep = math.clamp(num(f.rpBack, rpRetreatStep), 0.5, 5)
-        rpMinDistance = math.clamp(num(f.rpMin, rpMinDistance), 2, 20)
-        rpMaxDistance = math.clamp(num(f.rpMax, rpMaxDistance), 6, 60)
-        Tug.zone      = math.clamp(num(f.rpZone, Tug.zone), 0.5, 10)
-        Tug.glide     = math.clamp(num(f.rpGlide, Tug.glide), 0.05, 1)
-        Tug.faster    = math.clamp(num(f.rpFaster, Tug.faster), 0, 3)
-        Tug.light     = math.clamp(num(f.rpLight, Tug.light), 4, 40)
-        Tug.back      = math.clamp(num(f.rpBackTime, Tug.back), 0.1, 1.5)
+        rpMoveStep    = F.sliderFree(num(f.rpMove, rpMoveStep), 0.5) or rpMoveStep
+        rpRetreatStep = F.sliderFree(num(f.rpBack, rpRetreatStep), 0.5) or rpRetreatStep
+        rpMinDistance = F.sliderFree(num(f.rpMin, rpMinDistance), 2) or rpMinDistance
+        rpMaxDistance = F.sliderFree(num(f.rpMax, rpMaxDistance), 6) or rpMaxDistance
+        Tug.zone      = F.sliderFree(num(f.rpZone, Tug.zone), 0.5) or Tug.zone
+        Tug.glide     = F.sliderFree(num(f.rpGlide, Tug.glide), 0.05) or Tug.glide
+        Tug.faster    = F.sliderFree(num(f.rpFaster, Tug.faster), 0) or Tug.faster
+        Tug.light     = F.sliderFree(num(f.rpLight, Tug.light), 4) or Tug.light
+        Tug.back      = F.sliderFree(num(f.rpBackTime, Tug.back), 0.1) or Tug.back
         if type(f.rpLines) == "boolean" then Tug.show = f.rpLines end
         if type(f.rpSteady) == "boolean" then Tug.steady = f.rpSteady end
     end)
@@ -5670,6 +5683,8 @@ Air.LIMITS = {
     cruiseSpeed = { 0, 30 }, cruiseTurn = { 0, 30 },
 }
 Air.FLAGS = { "cruise", "flashes", "camKick" }
+-- typed past the slider: these keep limits (speeds, 40 at most)
+Air.HARD = { chargeSpeed = true, backSpeed = true, knockSpeed = true, cruiseSpeed = { 0, 40 } }
 
 function Air.saveData()
     local d = { hitAnim = Air.hitAnim }
@@ -5682,7 +5697,7 @@ function Air.loadData(d)
     if type(d) ~= "table" then return end
     for k, lim in pairs(Air.LIMITS) do
         local v = tonumber(d[k])
-        if v and v == v then Air[k] = math.clamp(v, lim[1], lim[2]) end
+        if v and v == v then Air[k] = F.sliderLoad(v, lim[1], lim[2], Air.HARD[k]) or Air[k] end
     end
     for _, k in ipairs(Air.FLAGS) do
         if type(d[k]) == "boolean" then Air[k] = d[k] end
@@ -6148,7 +6163,7 @@ function Fly.tugLoad(d)
     local T = Fly.tug
     for k, lim in pairs(T.LIMITS) do
         local v = tonumber(d[k])
-        if v and v == v then T[k] = math.clamp(v, lim[1], lim[2]) end
+        if v and v == v then T[k] = F.sliderLoad(v, lim[1], lim[2], k == "speed") or T[k] end
     end
     if type(d.level) == "boolean" then T.level = d.level end
 end
@@ -7078,12 +7093,12 @@ function Fall.loadData(d)
         if d[k] ~= nil and type(d[k]) == type(Fall[k]) then Fall[k] = d[k] end
     end
     Fall.mph      = math.clamp(Fall.mph, 0, 200)
-    Fall.rise     = math.clamp(Fall.rise, 0, 300)
-    Fall.tilt     = math.clamp(Fall.tilt, -30, 60)
-    Fall.windAmt  = math.clamp(Fall.windAmt, 0, 1)
-    Fall.arrowAmt = math.clamp(Fall.arrowAmt, 0, 1)
-    Fall.swayAmt  = math.clamp(Fall.swayAmt, 0, 1)
-    Fall.shakeAmt = math.clamp(Fall.shakeAmt, 0, 1)
+    Fall.rise     = F.sliderFree(Fall.rise, 0) or 0
+    Fall.tilt     = F.sliderFree(Fall.tilt, -30) or 0
+    Fall.windAmt  = F.sliderFree(Fall.windAmt, 0) or 0
+    Fall.arrowAmt = F.sliderFree(Fall.arrowAmt, 0) or 0
+    Fall.swayAmt  = F.sliderFree(Fall.swayAmt, 0) or 0
+    Fall.shakeAmt = F.sliderFree(Fall.shakeAmt, 0) or 0
     Fall.anim     = Fall.anim:gsub("%D", "")
     if Fall.face ~= "KEEP" and Fall.face ~= "SCREEN" and Fall.face ~= "THEM" then Fall.face = "KEEP" end
     if Fall.match ~= "HEIGHT" and Fall.match ~= "SPEED" then Fall.match = "HEIGHT" end
@@ -12214,9 +12229,9 @@ function Copy.npcLoad(d)
     if type(d.key) == "string" and d.key:match("^%w+$") then N.key = d.key end
     if d.style == "AUTO" or d.style == "SIMPLE" then N.style = d.style end
     local r = tonumber(d.range)
-    if r and r == r then N.range = math.clamp(r, 4, 40) end
+    if r and r == r then N.range = F.sliderFree(r, 4) or N.range end
     local b = tonumber(d.backAfter)
-    if b and b == b then N.backAfter = math.clamp(b, 0, 2) end
+    if b and b == b then N.backAfter = F.sliderFree(b, 0) or N.backAfter end
 end
 
 F.own(RunService.Heartbeat:Connect(function(dt)
@@ -15046,6 +15061,28 @@ function F.sliderScale(shown, maxVal)
     return 1
 end
 
+-- The box at a slider's end has no limits: a typed number is the setting as it
+-- is, only kept a real number, not past a million either way, and not below 0
+-- (or 0.01 if the slider itself never goes down to 0: those are times, sizes
+-- and speeds something divides by). opts.limit = true keeps the slider's own
+-- limits; { lo, hi } keeps those.
+F.SLIDER_MOST = 1e6
+function F.sliderFree(v, lo)
+    v = tonumber(v)
+    if not v or v ~= v or math.abs(v) == math.huge then return nil end
+    v = math.clamp(v, -F.SLIDER_MOST, F.SLIDER_MOST)
+    if lo and lo >= 0 then v = math.max(v, math.min(lo, 0.01)) end
+    return v
+end
+-- a saved setting: the same as typing it in the box
+function F.sliderLoad(v, lo, hi, limit)
+    v = tonumber(v)
+    if not v or v ~= v or math.abs(v) == math.huge then return nil end
+    if limit == true then return math.clamp(v, lo, hi) end
+    if type(limit) == "table" then return math.clamp(v, limit[1], limit[2]) end
+    return F.sliderFree(v, lo)
+end
+
 -- Every slider used to add its own InputChanged + InputEnded listener to
 -- UserInputService and keep them for good: with the panel's sliders that
 -- was dozens of callbacks on every mouse movement, and a whole new set
@@ -15150,10 +15187,11 @@ function F.makeSlider(parent, pos, size, minVal, maxVal, default, onChange, opts
 
     local value = default
 
-    local function setValue(v, fire)
-        v = math.clamp(v, minVal, maxVal)
+    local function setValue(v, fire, free)
+        if not free then v = math.clamp(v, minVal, maxVal) end
         value = v
-        local pct = (maxVal > minVal) and (v - minVal) / (maxVal - minVal) or 0
+        -- a typed number past either end: the slider sits at that end
+        local pct = (maxVal > minVal) and math.clamp((v - minVal) / (maxVal - minVal), 0, 1) or 0
         fill.Size = UDim2.new(pct, 0, 1, 0)
         handle.Position = UDim2.new(pct, 0, 0.5, 0)
         if fire and onChange then onChange(v) end
@@ -15187,7 +15225,7 @@ function F.makeSlider(parent, pos, size, minVal, maxVal, default, onChange, opts
     F.hookSliderDrag()
 
     -- the empty box at the end: type a number, Enter (or click away) sets
-    -- it. It goes through the slider, so it stays inside its limits.
+    -- it. No limits unless opts.limit says so (F.sliderFree).
     local box
     if withBox then
         local scale = opts.scale or F.sliderScale(opts.shown, maxVal)
@@ -15201,7 +15239,10 @@ function F.makeSlider(parent, pos, size, minVal, maxVal, default, onChange, opts
         if pad then pad.PaddingLeft = UDim.new(0, 4); pad.PaddingRight = UDim.new(0, 4) end
         box.FocusLost:Connect(function()
             local n = tonumber((box.Text:gsub(",", ".")):match("%-?%d*%.?%d+") or "")
-            if n and n == n and math.abs(n) ~= math.huge then setValue(n / scale, true) end
+            if n and n == n and math.abs(n) ~= math.huge then
+                n = F.sliderLoad(n / scale, minVal, maxVal, opts.limit)
+                if n then setValue(n, true, true) end
+            end
             box.Text = ""
         end)
     end
@@ -16570,7 +16611,7 @@ function F.buildSpacingUI(page, startY)
         F.makeSlider(page, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), row.min, row.max, SPACING[row.key], function(v)
             SPACING[row.key] = v
             vlbl.Text = string.format(row.fmt, v)
-        end)
+        end, { limit = (row.key == "hop") or nil })
         y = y + 42
     end
     y = y + 6
@@ -16849,7 +16890,7 @@ function F.buildTab_Face(pages)
         table.insert(painters, paint)
     end
     local col = 0
-    local function slider(label, minV, maxV, get, set)
+    local function slider(label, minV, maxV, get, set, limit)
         local x = (col == 0) and 8 or 206
         F.makeLabel(pg, label, UDim2.new(0,x,0,y), UDim2.new(0,138,0,16), C(160,160,160), Enum.TextXAlignment.Left, 9)
         local v = F.makeLabel(pg, "", UDim2.new(0,x+138,0,y), UDim2.new(0,52,0,16), PINK, Enum.TextXAlignment.Right, 9)
@@ -16859,7 +16900,7 @@ function F.buildTab_Face(pages)
             if minV < 0 and math.abs(val) < 0.04 then val = 0 end
             set(val)
             v.Text = string.format("%.2f", val)
-        end)
+        end, { limit = limit })
         table.insert(painters, function()
             s.setValue(get(), false)
             v.Text = string.format("%.2f", get())
@@ -16919,7 +16960,7 @@ function F.buildTab_Face(pages)
         local key = c[1]
         slider(c[2], c[3], 1, function() return f.faces[f.edit][key] or 0 end, function(v)
             f.faces[f.edit][key] = (v ~= 0) and v or nil
-        end)
+        end, true)
     end
     y = y + 6
 
@@ -16950,7 +16991,7 @@ function F.buildTab_Face(pages)
     y = y + 34
     slider("FREEZE AT % (0 = plays)", 0, 100, function() return f.anims[f.edit] and f.anims[f.edit].at or 0 end, function(v)
         if f.anims[f.edit] then f.anims[f.edit].at = math.floor(v) end
-    end)
+    end, true)
     local findBtn = F.makeBtn(pg, "FIND MOODS", UDim2.new(0,206,0,y), UDim2.new(0,190,0,30), C(70,120,255), nil, 10)
     col = 0
     y = y + 40
@@ -18607,7 +18648,7 @@ function F.buildTab_Cam(pages)
     F.makeSlider(pgCam, UDim2.new(0,8,0,1346), UDim2.new(1,-16,0,14), 0.2, 3, FS.pushPerHit, function(v)
         FS.pushPerHit = v
         hitPowerLbl.Text = string.format("%.1f studs", v)
-    end)
+    end, { limit = true })
 
     F.makeLabel(pgCam, "DOUBLE-NOTE POWER", UDim2.new(0,8,0,1370), UDim2.new(0,160,0,20), Color3.fromRGB(160,160,160), Enum.TextXAlignment.Left, 10)
     local dblPowerLbl = F.makeLabel(pgCam, string.format("%.1f studs", FS.pushPerDouble),
@@ -18616,7 +18657,7 @@ function F.buildTab_Cam(pages)
     F.makeSlider(pgCam, UDim2.new(0,8,0,1392), UDim2.new(1,-16,0,14), 0.5, 5, FS.pushPerDouble, function(v)
         FS.pushPerDouble = v
         dblPowerLbl.Text = string.format("%.1f studs", v)
-    end)
+    end, { limit = true })
 
     F.makeLabel(pgCam, "MOMENTUM CAP", UDim2.new(0,8,0,1416), UDim2.new(0,140,0,20), Color3.fromRGB(160,160,160), Enum.TextXAlignment.Left, 10)
     local momCapLbl = F.makeLabel(pgCam, string.format("%.0f", FS.momentumCap),
@@ -18625,7 +18666,7 @@ function F.buildTab_Cam(pages)
     F.makeSlider(pgCam, UDim2.new(0,8,0,1438), UDim2.new(1,-16,0,14), 4, 30, FS.momentumCap, function(v)
         FS.momentumCap = v
         momCapLbl.Text = string.format("%.0f", v)
-    end)
+    end, { limit = true })
 
     -- ============================================================
     -- ── SILHOUETTE MODE (you + opponent) ──
@@ -19386,7 +19427,7 @@ function F.buildTab_Cam(pages)
                 Boss[ck] = v
                 vlbl.Text = string.format(cfm, v)
                 if live then Boss.restyle() end
-            end)
+            end, { limit = (ck == "playerScale") or nil })
     end
     -- ============================================================
     -- ── KEYBINDS ──
@@ -19615,7 +19656,7 @@ function F.buildTab_Cam(pages)
             row.min, row.max, Ride[row.key], function(v)
                 Ride[ck] = v
                 vlbl.Text = string.format(cfm, v)
-            end)
+            end, { limit = (ck == "gravityScale" or ck == "pickRadius") or nil })
     end
     F.buildRideExtras(pgCam, rdY + 130 + math.ceil(#rdToggles / 3) * 32 + 6 + #rdRows * 42 + 10)
 end
@@ -19684,7 +19725,7 @@ function F.buildRideExtras(pg, y)
     F.makeSlider(pg, UDim2.new(0,8,0,sy+20), UDim2.new(1,-16,0,12), 20, 240, Ride.routeSecs, function(v)
         Ride.routeSecs = math.floor(v + 0.5)
         vlbl.Text = string.format("%.0f", Ride.routeSecs)
-    end)
+    end, { limit = { 5, 1200 } })
 
     local status = F.makeLabel(pg, "", UDim2.new(0,8,0,sy+44), UDim2.new(1,-16,0,74),
         Color3.fromRGB(160,160,180), Enum.TextXAlignment.Left, 9)
@@ -19906,7 +19947,7 @@ function F.buildTab_Fly(pages)
         F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), minV, maxV, Fly[key], function(val)
             Fly[key] = val
             vlbl.Text = string.format(fmt, val)
-        end)
+        end, { limit = (key == "poseDist" or key == "speed") or nil })
         y = y + 44
     end
     slider("poseDist",   "HOW FAR A POSE MOVES YOU (studs)", 1, 10, "%.1f")
@@ -20144,9 +20185,9 @@ function F.buildAirSection(pg, y)
             ORANGE, Enum.TextXAlignment.Right, 10)
         F.regText(vlbl)
         F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), lim[1], lim[2], Air[key], function(val)
-            Air[key] = math.clamp(val, lim[1], lim[2])
+            Air[key] = val
             vlbl.Text = string.format(fmt, Air[key])
-        end)
+        end, { limit = Air.HARD[key] })
         y = y + 44
     end
 
@@ -20304,10 +20345,10 @@ function F.buildAirTugSection(pg, y)
             CYAN, Enum.TextXAlignment.Right, 10)
         F.regText(vlbl)
         F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), lim[1], lim[2], T[key], function(val)
-            T[key] = math.clamp(val, lim[1], lim[2])
+            T[key] = val
             vlbl.Text = string.format(fmt, T[key])
             paint()
-        end)
+        end, { limit = (key == "speed") or nil })
         y = y + 44
     end
     slider("pull",  "YOUR NOTE PULLS YOU (studs)", "%.1f")
@@ -20509,7 +20550,7 @@ function F.buildTab_Fall(pages)
         F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), minV, maxV, Fall[key], function(val)
             Fall[key] = val
             vlbl.Text = show(val)
-        end, { shown = show })
+        end, { shown = show, limit = (key == "mph") or nil })
         y = y + 44
     end
     local function toggle(x, w, key, onTxt, offTxt)
@@ -20918,7 +20959,7 @@ function F.buildTab_Result(pages)
         F.makeSlider(pg, UDim2.new(0,8,0,ry+20), UDim2.new(1,-16,0,12), r.min, r.max, Result[r.key], function(val)
             Result[rr.key] = val
             v.Text = fmtRow(rr, val)
-        end)
+        end, { limit = (rr.key == "flingSpeed" or rr.key == "lift" or rr.key == "spin") or nil })
     end
 
     F.makeLabel(pg, "Your own physics, so other players see the fling. Careful near edges: it can throw you off the map.",
@@ -21343,7 +21384,7 @@ function F.buildNpcRapSection(pg, y)
             PINK, Enum.TextXAlignment.Right, 10)
         F.regText(vlbl)
         F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), lo, hi, N[key], function(val)
-            N[key] = math.clamp(val, lo, hi)
+            N[key] = val
             vlbl.Text = string.format(fmt, N[key])
         end)
         y = y + 44
@@ -22233,7 +22274,7 @@ function F.buildTab_Settings(pages)
                         if (Mobile.held[d] or 0) == 0 then Mobile.paint(d, false) end
                     end
                 end
-            end)
+            end, { limit = (ck == "size") or nil })
     end
 
     -- ── menu size ──
@@ -22269,7 +22310,7 @@ function F.buildTab_Settings(pages)
         Menu.scale = v
         msVal.Text = string.format("%.2fx", v)
         Menu.fit()
-    end)
+    end, { limit = { 0.3, 1.6 } })
 
 end
 
