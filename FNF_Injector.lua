@@ -33,6 +33,13 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.9.0
+      * NEW: every slider has an empty box at its end. Type a number and
+        press Enter (or click away): the slider goes there and the box
+        empties again. Type it the way the value shows (50 for 50%); it
+        stays inside the slider's limits. The BPM slider keeps its own
+        box.
+
     v7.8.0
       * NEW: NPC RAP in the COPY tab. Walk up to an NPC (a character no
         player controls) and click it: it stops and raps along with
@@ -424,7 +431,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.8.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.9.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -15025,6 +15032,20 @@ function F.makeBox(parent, pos, size, placeholder, default)
     return b
 end
 
+-- The empty box at the end of every slider (F.makeSlider), in pixels
+F.SLIDER_BOX = 46
+
+-- How a typed number turns into the slider's value: 100 when the value is
+-- shown as a % of a 0 to 1 value (type 50 for 50%), else 1 (as shown)
+function F.sliderScale(shown, maxVal)
+    if type(shown) ~= "function" or maxVal == 0 then return 1 end
+    local ok, s = pcall(shown, maxVal)
+    if not ok or type(s) ~= "string" or not s:find("%", 1, true) then return 1 end
+    local n = tonumber(s:match("%-?%d*%.?%d+") or "")
+    if n and math.abs(n - maxVal * 100) < math.abs(n - maxVal) then return 100 end
+    return 1
+end
+
 -- Every slider used to add its own InputChanged + InputEnded listener to
 -- UserInputService and keep them for good: with the panel's sliders that
 -- was dozens of callbacks on every mouse movement, and a whole new set
@@ -15048,11 +15069,17 @@ function F.hookSliderDrag()
     end))
 end
 
-function F.makeSlider(parent, pos, size, minVal, maxVal, default, onChange)
+-- opts (optional): box = false for no box; scale = what a typed number is
+-- divided by (100 for a 0 to 1 value shown as a %); shown = the function
+-- that writes the value out, to work that out from
+function F.makeSlider(parent, pos, size, minVal, maxVal, default, onChange, opts)
     -- an arcade meter: ink track with a cyan rim and tick marks, a fill
     -- that brightens toward the handle, and a diamond handle
+    opts = opts or {}
+    local withBox = opts.box ~= false
     local track = Instance.new("Frame")
-    track.Size = size; track.Position = pos
+    track.Size = withBox and UDim2.new(size.X.Scale, size.X.Offset - F.SLIDER_BOX - 4, size.Y.Scale, size.Y.Offset) or size
+    track.Position = pos
     track.BackgroundColor3 = Funk.INK
     track.BackgroundTransparency = 0.1
     track.BorderSizePixel = 0; track.Active = true
@@ -15159,9 +15186,29 @@ function F.makeSlider(parent, pos, size, minVal, maxVal, default, onChange)
     end)
     F.hookSliderDrag()
 
+    -- the empty box at the end: type a number, Enter (or click away) sets
+    -- it. It goes through the slider, so it stays inside its limits.
+    local box
+    if withBox then
+        local scale = opts.scale or F.sliderScale(opts.shown, maxVal)
+        box = F.makeBox(parent,
+            UDim2.new(pos.X.Scale + size.X.Scale, pos.X.Offset + size.X.Offset - F.SLIDER_BOX, pos.Y.Scale, pos.Y.Offset - 1),
+            UDim2.new(0, F.SLIDER_BOX, size.Y.Scale, size.Y.Offset + 4), "", "")
+        box.TextSize = 10
+        box.ClearTextOnFocus = true
+        box.ClipsDescendants = true          -- a long number stays inside it
+        local pad = box:FindFirstChildOfClass("UIPadding")
+        if pad then pad.PaddingLeft = UDim.new(0, 4); pad.PaddingRight = UDim.new(0, 4) end
+        box.FocusLost:Connect(function()
+            local n = tonumber((box.Text:gsub(",", ".")):match("%-?%d*%.?%d+") or "")
+            if n and n == n and math.abs(n) ~= math.huge then setValue(n / scale, true) end
+            box.Text = ""
+        end)
+    end
+
     setValue(default, false)
 
-    return { track = track, fill = fill, handle = handle, setValue = setValue, getValue = function() return value end }
+    return { track = track, fill = fill, handle = handle, box = box, setValue = setValue, getValue = function() return value end }
 end
 
 -- One row per extra animation: an ID box, a % box (weighted mode only),
@@ -16576,7 +16623,7 @@ function F.buildTab_Arms(pages)
         F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), minV, maxV, get(), function(v)
             set(v)
             vlbl.Text = fmt(v)
-        end)
+        end, { shown = fmt })
     end
     local function onOff(x, y, w, get, set, on, off)
         local b = F.makeBtn(pg, "", UDim2.new(0,x,0,y), UDim2.new(0,w,0,26), Color3.fromRGB(35,35,55), nil, 9)
@@ -17365,7 +17412,7 @@ function F.buildTab_Binds(pages)
         F.setIdleBPM(v)
         bpmBox.Text = tostring(v)
         bpmValLbl.Text = string.format("%d BPM", v)
-    end)
+    end, { box = false })
 
     bpmBox.FocusLost:Connect(function()
         local n = tonumber(bpmBox.Text)
@@ -18644,7 +18691,7 @@ function F.buildTab_Cam(pages)
     F.makeSlider(pgCam, UDim2.new(0,8,0,silY+136), UDim2.new(1,-16,0,14), 0.2, 1, SilFX.strength, function(v)
         SilFX.strength = v
         silStrLbl.Text = string.format("%d%%", math.floor(v*100 + 0.5))
-    end)
+    end, { scale = 100 })
 
     -- cut-out colour
     F.makeLabel(pgCam, "CUT-OUT COLOR", UDim2.new(0,8,0,silY+158), UDim2.new(0,140,0,20),
@@ -20462,7 +20509,7 @@ function F.buildTab_Fall(pages)
         F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), minV, maxV, Fall[key], function(val)
             Fall[key] = val
             vlbl.Text = show(val)
-        end)
+        end, { shown = show })
         y = y + 44
     end
     local function toggle(x, w, key, onTxt, offTxt)
@@ -20555,7 +20602,7 @@ function F.buildTab_Fall(pages)
         F.makeSlider(pg, UDim2.new(0,x,0,y+18), UDim2.new(0,190,0,12), 0, 1, Fall[key], function(val)
             Fall[key] = val
             v.Text = string.format("%d%%", math.floor(val * 100 + 0.5))
-        end)
+        end, { scale = 100 })
         if col == 1 then y = y + 40 end
         col = 1 - col
     end
