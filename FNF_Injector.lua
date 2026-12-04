@@ -33,6 +33,33 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.8.0
+      * NEW: NPC RAP in the COPY tab. Walk up to an NPC (a character no
+        player controls) and click it: it stops and raps along with
+        your notes, with your own poses on your own keys, until you
+        press the STOP KEY (. by default). It faces you, YOU POSE TOO
+        can leave the posing to it alone, SWAP LEFT / RIGHT flips its
+        sides, and an NPC with a different kind of body from yours (R6
+        or R15) does simple arm poses. Only on your screen: the game's
+        NPC is hidden for you and a copy stands in its place; the real
+        one isn't touched and shows again when you stop.
+
+    v7.7.1
+      * FIX: STAGE STEP > SHAKE WHEN BOTH FAST shows now. FNF takes
+        turns, so it no longer needs you both fast at the very same
+        moment: it shakes while one of you is hitting fast and the
+        other was too within BOTH FAST WITHIN (4 s). The shake is a
+        real vibration and rattle now, SHAKE SIZE is a % (old saved
+        sizes are ignored), TRY THE SHAKE shows it, and the tab says
+        how fast you both are and when it's shaking. Still only on
+        your screen.
+      * FIX: the CLASH shake in AERIAL FIGHT is easy to see now. You
+        rattle (tilt back and forth fast) as well as shake, and the
+        shake is bigger and slower, so other players' screens show it
+        too. The fly steering no longer pulls against it. TRY THE SHAKE
+        in the tab shows it without a clash. Still 40 studs a second at
+        most.
+
     v7.7.0
       * NEW: AIR TUG OF WAR in the FLY tab. The tug of war from RP MODE,
         in the air, with who you fly with: each of your notes pulls you
@@ -397,7 +424,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.7.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.8.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -660,7 +687,7 @@ local Air = {
     -- live
     on = false, phase = "OFF", phaseT = 0, foe = nil, foeConn = nil, foeCharConn = nil, gen = 0,
     arrive = nil, press = nil, theirs = {}, backing = false, knockDir = nil, knockLeft = 0,
-    tilt = 0, tiltKick = 0, jit = Vector3.new(0, 0, 0),
+    tilt = 0, tiltKick = 0, jit = Vector3.new(0, 0, 0), shakeT0 = 0, shakeUntil = 0,
     stats = { onTime = 0, missed = 0, clashes = 0 }, last = "", msg = "", starting = false,
     lagT = 0, lagV = 0.15, hitN = 0, tracks = {}, tracksFor = nil, refreshUI = nil,
 }
@@ -1128,6 +1155,29 @@ local Copy = {
     tracks = {}, tracksFor = nil,
     animr = nil, conn = nil, charConn = nil, leaveConn = nil, syncConn = nil,
     refresh = nil, redrawQueued = false,
+    -- NPC RAP: click an NPC near you and it raps your notes (only on your screen)
+    npc = {
+        on        = true,       -- clicking an NPC near you starts it
+        key       = "Period",   -- STOP KEY: press it when you're done
+        range     = 15,         -- CLICK RANGE: studs from you
+        faceYou   = true,       -- it turns to face you
+        youToo    = true,       -- you still pose as well
+        swapLR    = false,      -- its LEFT is your RIGHT and the other way round
+        style     = "AUTO",     -- AUTO: your poses if its body is the same kind as yours. SIMPLE: arm poses
+        backAfter = 0.35,       -- seconds after you let go: back to standing
+        -- SIMPLE: how far each arm turns for each note, in its torso's own turn (radians)
+        POSES = {
+            LEFT  = { L = { 0, 0, -1.45 },   R = { 0, 0, 0.25 } },
+            DOWN  = { L = { 0.85, 0, -0.25 }, R = { 0.85, 0, 0.25 } },
+            UP    = { L = { 0, 0, -2.75 },   R = { 0, 0, 2.75 } },
+            RIGHT = { L = { 0, 0, -0.25 },   R = { 0, 0, 1.45 } },
+        },
+        -- live
+        model = nil, clone = nil, root = nil, animr = nil, folder = nil,
+        tracks = {}, held = {}, joints = {}, hidden = {}, addConn = nil,
+        cur = nil, idleTrack = nil, freezeAt = nil, freezeTo = nil, backAt = nil,
+        pos = nil, yaw = 0, simple = false, why = "", presses = 0, msg = "", refreshUI = nil, errT = -10,
+    },
 }
 
 -- ============================================================
@@ -3221,6 +3271,7 @@ function Keys.rows()
     add(Ride.key, "Ride lock")
     add(Fly.key, "Fly")
     add(Fall.key, "Fall")
+    add(Copy.npc.key, "Stop NPC rap")
     add(Arms.keyName(Arms.key), "Arms (mixed animations)")
     add(Keys.overlayKey, "This list")
     add(Keys.beatKey, "Beat zoom")
@@ -3661,6 +3712,7 @@ function Save.collect()
 
         air = Air.saveData(),
         flyTug = Fly.tugSave(),
+        npcRap = Copy.npcSave(),
 
         idle = { id = Idle.id, auto = Idle.auto },
         copy = { walkToo = Copy.walkToo, sync = Copy.sync, speed = Copy.speed, into = Copy.into,
@@ -3714,7 +3766,7 @@ function Save.collect()
             returnTime = SPACING.returnTime, minGap = SPACING.minGap,
             stepEase = SPACING.stepEase, returnEase = SPACING.returnEase, theyStop = SPACING.theyStop,
             showThem = SPACING.showThem, shake = SPACING.shake,
-            shakeAt = SPACING.shakeAt, shakeAmt = SPACING.shakeAmt,
+            shakeAt = SPACING.shakeAt, shakeSize = SPACING.shakeSize, shakeWithin = SPACING.shakeWithin,
         },
 
         ghost = { window = Ghost.window, life = Ghost.life, distance = Ghost.distance,
@@ -3912,6 +3964,7 @@ function Save.apply(d, silentUi)
     sec("fly",     function() copyInto(Fly, d.fly, { enabled = true }) end)
     sec("air",     function() Air.loadData(d.air) end)
     sec("flyTug",  function() Fly.tugLoad(d.flyTug) end)
+    sec("npcRap",  function() Copy.npcLoad(d.npcRap) end)
     sec("fall",    function() Fall.loadData(d.fall) end)
     sec("idle",    function()
         if type(d.idle) ~= "table" then return end
@@ -3971,7 +4024,9 @@ function Save.apply(d, silentUi)
         SPACING.hop = math.clamp(SPACING.hop, 0, 2)
         SPACING.theyStop = math.clamp(SPACING.theyStop, 0.2, 3)
         SPACING.shakeAt = math.clamp(SPACING.shakeAt, 1, 8)
-        SPACING.shakeAmt = math.clamp(SPACING.shakeAmt, 0.02, 0.5)
+        SPACING.shakeSize = math.clamp(SPACING.shakeSize, 0, 100)
+        SPACING.shakeWithin = math.clamp(SPACING.shakeWithin, 0.5, 10)
+        SPACING.tryUntil = 0
     end)
     sec("chaos",   function() copyInto(Chaos, d.chaos, { enabled = true }) end)
     sec("sil",     function() copyInto(SilFX, d.sil) end)
@@ -5548,7 +5603,7 @@ function Fly.step(dt)
     local ff = (Fly.pos - prev) / dt
 
     -- stopped by a wall or the floor: don't let the spot run off inside it
-    local err = Fly.pos - root.Position
+    local err = Fly.pos + Air.jit - root.Position      -- a clash's shake is meant: don't pull against it
     if err.Magnitude > 5 then
         local back = err - err.Unit * 5
         Fly.home, Fly.pos = Fly.home - back, Fly.pos - back
@@ -5999,16 +6054,37 @@ function Air.clash(now, mid)
     Air.say("CLASH with " .. Air.foe.DisplayName)
 end
 
--- A clash vibrates you in the air (everyone sees). Called every frame
--- from Fly.step after it turns you; the shake never moves you faster
--- than what's left of 40 studs a second.
+-- How hard a clash (or TRY THE SHAKE) shakes you right now, 0 to 1: it
+-- kicks in at once and eases off at the end.
+function Air.shakeAmt(now)
+    local t, dur
+    if Air.on and Air.phase == "CLASH" then
+        t, dur = now - Air.phaseT, Air.clashTime
+    elseif now < Air.shakeUntil then
+        t, dur = now - Air.shakeT0, Air.shakeUntil - Air.shakeT0
+    else
+        return 0
+    end
+    local env = math.clamp(t / 0.06, 0, 1) * math.clamp((dur - t) / 0.2, 0, 1)
+    return (Air.shake / 100) * env
+end
+
+-- A clash shakes you in the air (everyone sees). Called every frame from
+-- Fly.step after it turns you. Two parts:
+--   RATTLE: you tilt back and forth fast. Your camera doesn't turn with
+--   you, so you see it as clearly as everyone else does.
+--   SHAKE: your whole body jolts about, never faster than what's left of
+--   40 studs a second. (Your camera follows your body, so to you this
+--   one feels more like the world jolting.)
+-- Both go about 8 times a second: slow enough for other players' screens,
+-- which get your position about 20 times a second, to show it.
 function Air.vibrate(root, rot, dt, now)
-    local amt = (Air.on and Air.phase == "CLASH") and (Air.shake / 100) or 0
+    local amt = Air.shakeAmt(now)
     local want = Air.ZERO
-    local w = 2 * math.pi * 13
+    local tau = 2 * math.pi
     if amt > 0 then
-        want = Vector3.new(math.sin(now * w), 0.6 * math.sin(now * w * 1.31 + 1.7), math.sin(now * w * 0.87 + 3.1))
-            * (0.28 * amt)
+        want = Vector3.new(math.sin(now * tau * 7.3), 0.6 * math.sin(now * tau * 8.9 + 1.7),
+            math.sin(now * tau * 6.1 + 3.1)) * (0.7 * amt)
     end
     local step = want - Air.jit
     local room = math.max(0, Air.MAX - root.AssemblyLinearVelocity.Magnitude) * dt
@@ -6016,9 +6092,22 @@ function Air.vibrate(root, rot, dt, now)
     Air.jit = Air.jit + step
     local cf = CFrame.new(root.Position + step) * rot
     if amt > 0 then
-        cf = cf * CFrame.Angles(0.07 * amt * math.sin(now * w * 1.13), 0, 0.07 * amt * math.sin(now * w * 0.91 + 1))
+        local a = math.rad(14) * amt
+        cf = cf * CFrame.Angles(a * math.sin(now * tau * 8.3), 0.5 * a * math.sin(now * tau * 9.7 + 2),
+            a * math.sin(now * tau * 7.1 + 1))
     end
     root.CFrame = cf
+end
+
+-- TRY THE SHAKE: a clash's shake without the clash, while you fly
+function Air.tryShake()
+    if not Fly.enabled then
+        Air.say("fly first (FLY, top of this tab), then TRY THE SHAKE")
+        return
+    end
+    local now = os.clock()
+    Air.shakeT0, Air.shakeUntil = now, now + Air.clashTime
+    Air.say(string.format("trying the shake: %.1f s (CLASH TIME) at %.0f%% (CLASH VIBRATION)", Air.clashTime, Air.shake))
 end
 
 -- ============================================================
@@ -8295,18 +8384,24 @@ end
 -- count toward your notes, health or BPM.
 function F.notePress(row, copied)
     Chars.sing(row.dir)
+    -- NPC RAP with YOU POSE TOO off: only the NPC poses
+    local npcOnly = (not copied) and Copy.npcOnly()
     if cutterEnabled and (F.cutterSliceId(row.dir) or "") ~= "" then
-        F.cutterPlaySlice(row.dir)
+        if not npcOnly then F.cutterPlaySlice(row.dir) end
+        if not copied then Copy.npcPress(row, nil, cutterSlices[row.dir]) end
     else
-        if Hold.track then Hold.clear(false) end
-        for _, track in pairs(animTracks) do
-            if track.IsPlaying then track:Stop(0) end
-        end
         local chosenId = F.rollBindingAnimId(row)
-        F.playAnim(row.key, chosenId, row.speedMult, row.holdLoop)
+        if not npcOnly then
+            if Hold.track then Hold.clear(false) end
+            for _, track in pairs(animTracks) do
+                if track.IsPlaying then track:Stop(0) end
+            end
+            F.playAnim(row.key, chosenId, row.speedMult, row.holdLoop)
+        end
+        if not copied then Copy.npcPress(row, chosenId) end
     end
     -- the arms go out with the pose, further the faster you're posing
-    Arms.onPress(row.dir)
+    if not npcOnly then Arms.onPress(row.dir) end
 
     F.hitArrow(row.dir)
     FNFCamera:RegisterHit("PLAYER")
@@ -8347,6 +8442,7 @@ end
 
 function F.noteRelease(row, copied)
     Chars.release(row.dir)
+    if not copied then Copy.npcRelease(row) end
     if cutterEnabled then
         F.cutterStopSlice(row.dir)
     else
@@ -11720,6 +11816,428 @@ F.fightOpponentHit = function()
 end
 
 -- ============================================================
+--  NPC RAP (COPY tab)
+--  Walk up to an NPC (a character no player controls) and click it:
+--  it stops where it is and raps along with your notes, with your own
+--  poses on your own keys, until you press the STOP KEY. Only on your
+--  screen: the game's NPC is hidden for you and a copy of it stands in
+--  its place. Nobody else sees it, and the real NPC isn't touched: it
+--  carries on where the game has it, and shows again when you stop.
+-- ============================================================
+
+-- The NPC a clicked part belongs to: a model with a Humanoid that isn't a
+-- player's character. The second result says it's the copy that's
+-- already rapping.
+function Copy.npcOf(part)
+    local m = part
+    while m and m ~= Workspace do
+        if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then
+            if m == Copy.npc.clone then return nil, true end
+            if Players:GetPlayerFromCharacter(m) then return nil end
+            return m
+        end
+        m = m.Parent
+    end
+    return nil
+end
+
+function Copy.npcRoot(m)
+    if not m then return nil end
+    return m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
+end
+
+-- what's going on, for the tab
+function Copy.npcSay(msg)
+    Copy.npc.msg = msg or ""
+    if Copy.npc.refreshUI then pcall(Copy.npc.refreshUI) end
+end
+
+-- NPC RAP with YOU POSE TOO off: your notes pose only the NPC
+function Copy.npcOnly()
+    return Copy.npc.clone ~= nil and not Copy.npc.youToo
+end
+
+-- A click in the world: an NPC near you starts rapping.
+function Copy.npcClick(ray)
+    local N = Copy.npc
+    if not N.on or not ray then return false end
+    local skip = {}
+    if character then skip[#skip + 1] = character end
+    if N.model then skip[#skip + 1] = N.model end      -- the hidden one: clicks go to its copy
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = skip
+    local hit = Workspace:Raycast(ray.Origin, ray.Direction.Unit * 400, params)
+    if not hit then return false end
+    local m = Copy.npcOf(hit.Instance)
+    if not m then return false end
+    local myRoot = character and character:FindFirstChild("HumanoidRootPart")
+    local r = Copy.npcRoot(m) or hit.Instance
+    local d = myRoot and (r.Position - myRoot.Position).Magnitude or math.huge
+    if d > N.range then
+        Copy.npcSay(string.format("%s is %.0f studs away: walk up to it (CLICK RANGE %.0f)", m.Name, math.min(d, 9999), N.range))
+        return false
+    end
+    return Copy.npcStart(m)
+end
+
+-- The NPC's own idle (from its Animate), else Roblox's standard one
+function Copy.npcIdleId(model, hum)
+    local a = model:FindFirstChild("Animate")
+    local idle = a and a:FindFirstChild("idle")
+    if idle then
+        for _, an in ipairs(idle:GetChildren()) do
+            if an:IsA("Animation") and an.AnimationId ~= "" then return an.AnimationId end
+        end
+    end
+    return (hum.RigType == Enum.HumanoidRigType.R6) and "180435571" or "507766666"
+end
+
+-- One track per animation on the copy, kept
+function Copy.npcTrack(id, looped)
+    local N = Copy.npc
+    if not N.animr or not id or id == "" then return nil end
+    id = tostring(id)
+    local key = id .. (looped and ":L" or ":O")
+    if N.tracks[key] then return N.tracks[key] end
+    local ok, tr = pcall(function()
+        local a = Instance.new("Animation")
+        a.AnimationId = id:match("^%d+$") and ("rbxassetid://" .. id) or id
+        local t = N.animr:LoadAnimation(a)
+        t.Looped = looped and true or false
+        return t
+    end)
+    if ok and tr then
+        N.tracks[key] = tr
+        return tr
+    end
+    return nil
+end
+
+-- Hide the game's NPC on your screen only (nothing here leaves your client)
+function Copy.npcHide(model)
+    local N = Copy.npc
+    N.hidden = {}
+    local function hide(d)
+        if N.hidden[d] then return end
+        pcall(function()
+            if d:IsA("BasePart") or d:IsA("Decal") then
+                N.hidden[d] = { "LocalTransparencyModifier", d.LocalTransparencyModifier }
+                d.LocalTransparencyModifier = 1
+            elseif d:IsA("Humanoid") then
+                N.hidden[d] = { "DisplayDistanceType", d.DisplayDistanceType }
+                d.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+            elseif d:IsA("BillboardGui") or d:IsA("SurfaceGui") or d:IsA("ParticleEmitter") or d:IsA("Beam")
+                or d:IsA("Trail") or d:IsA("Highlight") or d:IsA("Light") or d:IsA("Fire") or d:IsA("Smoke")
+                or d:IsA("Sparkles") then
+                N.hidden[d] = { "Enabled", d.Enabled }
+                d.Enabled = false
+            end
+        end)
+    end
+    for _, d in ipairs(model:GetDescendants()) do hide(d) end
+    N.addConn = model.DescendantAdded:Connect(hide)
+end
+
+function Copy.npcUnhide()
+    local N = Copy.npc
+    if N.addConn then pcall(function() N.addConn:Disconnect() end) end
+    N.addConn = nil
+    for d, s in pairs(N.hidden or {}) do
+        pcall(function() d[s[1]] = s[2] end)
+    end
+    N.hidden = {}
+end
+
+-- Click on an NPC: it stops (a copy takes its place on your screen) and raps
+function Copy.npcStart(model)
+    local N = Copy.npc
+    Copy.npcStop()
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    local root = Copy.npcRoot(model)
+    if not hum or not root then
+        Copy.npcSay("that NPC has no body to copy")
+        return false
+    end
+    local idleId = Copy.npcIdleId(model, hum)
+    local was = model.Archivable
+    pcall(function() model.Archivable = true end)
+    local ok, clone = pcall(function() return model:Clone() end)
+    pcall(function() model.Archivable = was end)
+    if not ok or not clone then
+        Copy.npcSay("couldn't copy " .. model.Name .. ": the game won't let it be copied")
+        return false
+    end
+
+    for _, d in ipairs(clone:GetDescendants()) do
+        if d:IsA("LuaSourceContainer") or d:IsA("ClickDetector") or d:IsA("ProximityPrompt") or d:IsA("Sound")
+            or d:IsA("BodyMover") or d:IsA("AlignPosition") or d:IsA("AlignOrientation") or d:IsA("VectorForce")
+            or d:IsA("LinearVelocity") or d:IsA("AngularVelocity") or d:IsA("Torque") or d:IsA("LineForce") then
+            pcall(function() d:Destroy() end)
+        elseif d:IsA("BasePart") then
+            pcall(function()
+                d.Anchored = false
+                d.CanCollide = false
+                d.CanTouch = false
+                d.Massless = true
+            end)
+        end
+    end
+    local chum = clone:FindFirstChildOfClass("Humanoid")
+    local croot = Copy.npcRoot(clone)
+    if not chum or not croot then
+        pcall(function() clone:Destroy() end)
+        Copy.npcSay("that NPC has no body to copy")
+        return false
+    end
+    -- keep the copy standing and whole: no falling over, no dying
+    pcall(function() chum.RequiresNeck = false end)
+    pcall(function() chum.BreakJointsOnDeath = false end)
+    pcall(function() chum.Health = chum.MaxHealth end)
+    pcall(function() chum.EvaluateStateMachine = false end)
+    croot.Anchored = true
+    pcall(function() clone.PrimaryPart = croot end)
+    pcall(function() clone:SetAttribute("FNFNpcRap", true) end)
+
+    if not (N.folder and N.folder.Parent) then
+        N.folder = F.own(Instance.new("Folder"))
+        N.folder.Name = "FNFNpcRap"
+        N.folder.Parent = Workspace
+    end
+    clone.Parent = N.folder
+    Copy.npcHide(model)
+
+    N.model, N.clone, N.root = model, clone, croot
+    N.pos = croot.Position
+    local lv = croot.CFrame.LookVector
+    N.yaw = math.atan2(-lv.X, -lv.Z)
+    N.animr = chum:FindFirstChildOfClass("Animator") or Instance.new("Animator", chum)
+    N.tracks, N.held, N.joints = {}, {}, {}
+    N.cur, N.freezeAt, N.freezeTo, N.backAt = nil, nil, nil, nil
+    N.presses = 0
+
+    -- your poses only fit a body of the same kind as yours (R6 or R15)
+    local mine = character and character:FindFirstChildOfClass("Humanoid")
+    N.why = ""
+    if N.style == "SIMPLE" then
+        N.why = "POSES: SIMPLE"
+    elseif not mine then
+        N.why = "you have no character"
+    elseif mine.RigType ~= chum.RigType then
+        N.why = string.format("it's %s, you're %s", chum.RigType.Name, mine.RigType.Name)
+    end
+    N.simple = N.why ~= ""
+    if N.simple then
+        for _, d in ipairs(clone:GetDescendants()) do
+            if d:IsA("Motor6D") then
+                local nm = d.Name:gsub("%s", "")
+                if nm == "LeftShoulder" or nm == "RightShoulder" then
+                    N.joints[nm == "LeftShoulder" and "L" or "R"] = { m = d, base = d.C0, cur = CFrame.new(), want = CFrame.new() }
+                end
+            end
+        end
+    end
+
+    N.idleTrack = Copy.npcTrack(idleId, true)
+    if N.idleTrack then
+        pcall(function()
+            N.idleTrack.Priority = Enum.AnimationPriority.Idle
+            N.idleTrack:Play(0.2)
+        end)
+    end
+    Copy.npcSay("")
+    return true
+end
+
+-- Your STOP KEY, the STOP button, or the NPC leaving: the copy goes and the
+-- game's NPC shows again
+function Copy.npcStop(why)
+    local N = Copy.npc
+    local had = N.clone ~= nil
+    Copy.npcUnhide()
+    if N.clone then pcall(function() N.clone:Destroy() end) end
+    N.clone, N.model, N.root, N.animr, N.idleTrack, N.cur = nil, nil, nil, nil, nil, nil
+    N.tracks, N.held, N.joints = {}, {}, {}
+    N.freezeAt, N.freezeTo, N.backAt = nil, nil, nil
+    if had then Copy.npcSay(why or "stopped") end
+    return had
+end
+
+-- SIMPLE: its arms go out the note's way
+function Copy.npcSimple(dir)
+    local N = Copy.npc
+    local p = N.POSES[dir]
+    if not p then return end
+    for side, j in pairs(N.joints) do
+        local a = p[side]
+        j.want = CFrame.Angles(a[1], a[2], a[3])
+    end
+end
+
+-- One of your notes: it raps it too. id = the animation your press played;
+-- slice = the cutter slice, when the cutter's on.
+function Copy.npcPress(row, id, slice)
+    local N = Copy.npc
+    if not N.clone then return end
+    local dir = row.dir
+    if N.swapLR and (dir == "LEFT" or dir == "RIGHT") then
+        dir = (dir == "LEFT") and "RIGHT" or "LEFT"
+        if slice then
+            slice = cutterSlices[dir] or slice
+        else
+            local r = F.rowForDir(dir)
+            if r and r.id and r.id ~= "" then id = r.id end
+        end
+    end
+    if slice then id = F.cutterSliceId(dir) end
+    N.held[row.dir] = true
+    N.backAt = nil
+    N.presses = N.presses + 1
+    if N.simple or not id or id == "" then
+        Copy.npcSimple(dir)
+        return
+    end
+    local looped = (row.holdLoop and not slice) and true or false
+    local tr = Copy.npcTrack(id, looped)
+    if not tr then
+        Copy.npcSimple(dir)
+        return
+    end
+    if N.cur and N.cur ~= tr and N.cur.IsPlaying then pcall(function() N.cur:Stop(0) end) end
+    N.cur = tr
+    N.freezeAt, N.freezeTo = nil, nil
+    tr.Priority = PRIORITY
+    local speed = math.max(row.speedMult or 1, 0.01)
+    if slice then
+        local a, b = math.min(slice.start, slice.stop), math.max(slice.start, slice.stop)
+        a, b = math.max(0, a), math.max(0, b)
+        if not tr.IsPlaying then tr:Play(0) end
+        if Cut.snap or b - a <= 0.001 then
+            tr:AdjustSpeed(0)
+            tr.TimePosition = b
+        else
+            local reach = math.max(Cut.reach or 0.1, 0.01)
+            tr.TimePosition = a
+            tr:AdjustSpeed((b - a) / reach)
+            N.freezeAt, N.freezeTo = os.clock() + reach, b
+        end
+    elseif looped then
+        tr:Play(BLEND_IN)
+        tr:AdjustSpeed(speed)
+    else
+        -- like yours: it reaches the pose in POSE REACH, then holds it
+        local reach = math.max(Pose.reach, 0.005) / speed
+        tr:Play(BLEND_IN)
+        if Pose.snap and tr.Length > 0 then
+            tr:AdjustSpeed(0)
+            tr.TimePosition = math.max(0, tr.Length - 0.01)
+        else
+            tr.TimePosition = 0
+            tr:AdjustSpeed(tr.Length > 0 and (tr.Length / reach) or 10)
+            N.freezeAt = os.clock() + reach
+        end
+    end
+end
+
+-- You let go: once every note is up, it goes back to standing after BACK AFTER
+function Copy.npcRelease(row)
+    local N = Copy.npc
+    if not N.clone then return end
+    N.held[row.dir] = nil
+    if next(N.held) == nil then N.backAt = os.clock() + N.backAfter end
+end
+
+function Copy.npcStep(dt)
+    local N = Copy.npc
+    if not N.clone then return end
+    if not N.clone.Parent or not N.model or not N.model.Parent then
+        Copy.npcStop("stopped: the NPC left")
+        return
+    end
+    local now = os.clock()
+    -- a pose that's got to its last frame stays there
+    if N.freezeAt and now >= N.freezeAt then
+        local tr = N.cur
+        if tr and tr.IsPlaying then
+            tr:AdjustSpeed(0)
+            tr.TimePosition = N.freezeTo or math.max(0, tr.Length - 0.01)
+        end
+        N.freezeAt, N.freezeTo = nil, nil
+    end
+    -- you let go of everything: back to standing
+    if N.backAt and now >= N.backAt then
+        N.backAt = nil
+        if N.cur and N.cur.IsPlaying then pcall(function() N.cur:Stop(BLEND_OUT + 0.1) end) end
+        N.cur, N.freezeAt, N.freezeTo = nil, nil, nil
+        for _, j in pairs(N.joints) do j.want = CFrame.new() end
+    end
+    -- SIMPLE arm poses ease in and out
+    local k = 1 - math.exp(-dt * 22)
+    for _, j in pairs(N.joints) do
+        if j.m.Parent then
+            j.cur = j.cur:Lerp(j.want, k)
+            j.m.C0 = CFrame.new(j.base.Position) * j.cur * j.base.Rotation
+        end
+    end
+    -- FACE YOU: it turns to you where it stopped
+    local me = character and character:FindFirstChild("HumanoidRootPart")
+    if N.faceYou and me and N.root then
+        local d = me.Position - N.pos
+        if d.X * d.X + d.Z * d.Z > 0.01 then
+            local want = math.atan2(-d.X, -d.Z)
+            local diff = (want - N.yaw + math.pi) % (2 * math.pi) - math.pi
+            N.yaw = N.yaw + diff * (1 - math.exp(-dt * 8))
+        end
+        N.root.CFrame = CFrame.new(N.pos) * CFrame.Angles(0, N.yaw, 0)
+    end
+end
+
+function Copy.npcSave()
+    local N = Copy.npc
+    return { on = N.on, key = N.key, range = N.range, faceYou = N.faceYou, youToo = N.youToo,
+        swapLR = N.swapLR, style = N.style, backAfter = N.backAfter }
+end
+
+function Copy.npcLoad(d)
+    if type(d) ~= "table" then return end
+    local N = Copy.npc
+    for _, k in ipairs({ "on", "faceYou", "youToo", "swapLR" }) do
+        if type(d[k]) == "boolean" then N[k] = d[k] end
+    end
+    if type(d.key) == "string" and d.key:match("^%w+$") then N.key = d.key end
+    if d.style == "AUTO" or d.style == "SIMPLE" then N.style = d.style end
+    local r = tonumber(d.range)
+    if r and r == r then N.range = math.clamp(r, 4, 40) end
+    local b = tonumber(d.backAfter)
+    if b and b == b then N.backAfter = math.clamp(b, 0, 2) end
+end
+
+F.own(RunService.Heartbeat:Connect(function(dt)
+    if not Copy.npc.clone then return end
+    local ok, err = pcall(Copy.npcStep, math.clamp(dt, 0, 0.1))
+    if not ok and os.clock() - (Copy.npc.errT or -10) > 5 then
+        Copy.npc.errT = os.clock()
+        F.log("npc rap: " .. tostring(err))
+    end
+end))
+
+-- clicks and taps in the world (not on a menu)
+F.own(UserInputService.InputBegan:Connect(function(input, taken)
+    if taken or not Copy.npc.on or Tug.placing then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local m = UserInputService:GetMouseLocation()
+    pcall(Copy.npcClick, cam:ViewportPointToRay(m.X, m.Y))
+end))
+F.own(UserInputService.TouchTap:Connect(function(points, taken)
+    if taken or not Copy.npc.on or Tug.placing or not points[1] then return end
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    pcall(Copy.npcClick, cam:ScreenPointToRay(points[1].X, points[1].Y))
+end))
+
+-- ============================================================
 --  DIRECTIONAL ANIMATION PLAYBACK
 -- ============================================================
 function F.playAnim(key, assetId, speedMult, holdLoop)
@@ -13470,6 +13988,9 @@ function F.onInput(input, gameProcessed)
 
         -- Fall keybind
         if kn == Fall.key then Fall.toggle() end
+
+        -- NPC RAP: you're done
+        if kn == Copy.npc.key and Copy.npc.clone then Copy.npcStop("stopped: you pressed " .. kn) end
 
         -- Arms keybind (MIXED ANIMATIONS on / off)
         if Arms.isKey(kn) then Arms.toggle() end
@@ -15533,7 +16054,9 @@ SPACING = {
     showThem    = true,   -- draw their step on your screen
     shake       = false,  -- both bodies shake while you're both hitting fast
     shakeAt     = 4,      -- notes a second you both need
-    shakeAmt    = 0.15,   -- studs
+    shakeWithin = 4,      -- seconds: FNF takes turns, so the other one's fast turn counts this long
+    shakeSize   = 60,     -- % how hard (100% = about half a stud and 14 degrees, more when faster)
+    tryUntil    = 0,      -- live: TRY THE SHAKE runs until then
 }
 
 SpacingSystem = { SPEED = 40, TOO_FAR = 80 }
@@ -15548,6 +16071,7 @@ function SpacingSystem.rig(char)
         offset = 0,                    -- studs stepped up right now
         axis = nil, home = nil,        -- the way there, and where they stood (while offset > 0)
         from = 0, to = 0, t0 = 0, dur = 0, ease = EASE.SineOut, moving = false, hop = 0,
+        fastT = -math.huge,            -- the last time this one was hitting fast
         joint = nil, prop = nil, base = nil, jointT = -10,
     }
 end
@@ -15608,14 +16132,15 @@ function SpacingSystem:_joint(rig)
     return true
 end
 
-function SpacingSystem:_draw(rig, worldOff, roll)
-    if worldOff.Magnitude < 0.002 and roll == 0 then
+function SpacingSystem:_draw(rig, worldOff, roll, pitch)
+    pitch = pitch or 0
+    if worldOff.Magnitude < 0.002 and roll == 0 and pitch == 0 then
         self:_undraw(rig)
         return
     end
     if not self:_joint(rig) then return end
     local v = rig.root.CFrame:VectorToObjectSpace(worldOff)
-    rig.joint[rig.prop] = CFrame.new(v) * CFrame.Angles(0, 0, roll) * rig.base
+    rig.joint[rig.prop] = CFrame.new(v) * CFrame.Angles(pitch, 0, roll) * rig.base
     rig.drawn = true
 end
 
@@ -15787,12 +16312,28 @@ function SpacingSystem:_sync()
     end
 end
 
--- both hitting fast: how hard to shake, 0 to 1 and a bit
+-- both hitting fast: how hard to shake, 0 to 1 and a bit. FNF takes turns
+-- (one sings while the other waits), so the other one's fast turn still
+-- counts for BOTH FAST WITHIN seconds; one of you has to be fast right now.
 function SpacingSystem:_shakeWant()
+    local now = os.clock()
+    if now < SPACING.tryUntil then return 1 end
     if not SPACING.shake or not self.B then return 0 end
-    local slow = math.min(Tug.rate(self.A.hits), Tug.rate(self.B.hits))
-    if slow < SPACING.shakeAt then return 0 end
-    return math.min(slow / SPACING.shakeAt, 1.8)
+    local A, B = self.A, self.B
+    local ra, rb = Tug.rate(A.hits), Tug.rate(B.hits)
+    if ra >= SPACING.shakeAt then A.fastT = now end
+    if rb >= SPACING.shakeAt then B.fastT = now end
+    local top = math.max(ra, rb)
+    if top < SPACING.shakeAt then return 0 end
+    if now - (A.fastT or -math.huge) > SPACING.shakeWithin or now - (B.fastT or -math.huge) > SPACING.shakeWithin then
+        return 0
+    end
+    return math.min(top / SPACING.shakeAt, 1.5)
+end
+
+-- TRY THE SHAKE: a second and a half of it, on you (and them, if you have an opponent)
+function SpacingSystem.tryShake()
+    SPACING.tryUntil = os.clock() + 1.5
 end
 
 function SpacingSystem:_update(dt)
@@ -15837,7 +16378,7 @@ function SpacingSystem:_update(dt)
     self.amp = self.amp + (self:_shakeWant() - self.amp) * (1 - math.exp(-dt * 8))
     if self.amp < 0.01 then self.amp = 0 end
     for _, rig in ipairs({ A, B }) do
-        local off, roll = Vector3.new(0, rig.hop or 0, 0), 0
+        local off, roll, pitch = Vector3.new(0, rig.hop or 0, 0), 0, 0
         if rig == B and rig.axis then
             -- if they really walk up themselves, draw that much less
             local real = Tug.flat(rig.root.Position - rig.home):Dot(rig.axis)
@@ -15846,11 +16387,17 @@ function SpacingSystem:_update(dt)
             off = off + (rig.axis or Vector3.new(0, 0, 0)) * rig.shown
         end
         if self.amp > 0 then
-            local a = self.amp * SPACING.shakeAmt
-            off = off + Vector3.new(math.random() * 2 - 1, (math.random() * 2 - 1) * 0.35, math.random() * 2 - 1) * a
-            roll = (math.random() * 2 - 1) * a * 0.35
+            -- a vibration about 14 times a second: the body jolts and rattles
+            -- on its root (the two of you out of step with each other)
+            local s = self.amp * SPACING.shakeSize / 100
+            local w = 2 * math.pi * 14
+            local ph = (rig == A) and 0 or 2.1
+            off = off + Vector3.new(math.sin(now * w + ph), 0.4 * math.sin(now * w * 1.27 + ph + 1.3),
+                math.sin(now * w * 0.83 + ph + 2.6)) * (0.5 * s)
+            roll = math.rad(14) * s * math.sin(now * w * 1.13 + ph + 0.7)
+            pitch = math.rad(10) * s * math.sin(now * w * 0.91 + ph + 2.2)
         end
-        self:_draw(rig, off, roll)
+        self:_draw(rig, off, roll, pitch)
     end
 end
 
@@ -15867,11 +16414,11 @@ function F.buildSpacingUI(page, startY)
 
     F.makeDivider(page, y, BLUE)
     F.makeLabel(page, "🎤 STAGE STEP", UDim2.new(0,8,0,y+6), UDim2.new(1,-16,0,22), PINK, Enum.TextXAlignment.Left, 12)
-    local help = F.makeLabel(page, "Sing and you step up toward them, stopping short of the middle. Same for your opponent. Go quiet and you step back, and they step back as soon as you sing after they've stopped. Walk and you stay put. Your step is real. Theirs, the hop and the shake are only on your screen.",
-        UDim2.new(0,8,0,y+30), UDim2.new(1,-16,0,56), GREY, Enum.TextXAlignment.Left, 9)
+    local help = F.makeLabel(page, "Sing and you step up toward them, stopping short of the middle. Same for your opponent. Go quiet and you step back, and they step back as soon as you sing after they've stopped. Walk and you stay put. Your step is real. Theirs, the hop and the shake are only on your screen. SHAKE WHEN BOTH FAST: both of you shake while one is hitting fast and the other was too, in their last turn.",
+        UDim2.new(0,8,0,y+30), UDim2.new(1,-16,0,84), GREY, Enum.TextXAlignment.Left, 9)
     help.TextWrapped = true
     help.TextYAlignment = Enum.TextYAlignment.Top
-    y = y + 92
+    y = y + 120
 
     local function toggle(x, atY, name, get, set)
         local b = F.makeBtn(page, "", UDim2.new(0,x,0,atY), UDim2.new(0,190,0,28), OFF, nil, 10)
@@ -15897,18 +16444,33 @@ function F.buildSpacingUI(page, startY)
         if not v and spacing and spacing.B then spacing:_goHome(spacing.B) end
     end)
     toggle(206, y, "SHAKE WHEN BOTH FAST", function() return SPACING.shake end, function(v) SPACING.shake = v end)
+    y = y + 34
+    local tryBtn = F.makeBtn(page, "TRY THE SHAKE", UDim2.new(0,8,0,y), UDim2.new(0,190,0,28), OFF, nil, 10)
+    tryBtn.MouseButton1Click:Connect(function() SpacingSystem.tryShake() end)
+    local shakeLbl = F.makeLabel(page, "", UDim2.new(0,206,0,y), UDim2.new(0,190,0,28), GREY, Enum.TextXAlignment.Left, 9)
+    shakeLbl.TextWrapped = true
     y = y + 36
 
     local oppLbl = F.makeLabel(page, "Opponent: none", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,18), BLUE, Enum.TextXAlignment.Left, 10)
     task.spawn(function()
         while F.alive do
-            task.wait(0.5)
+            task.wait(0.25)
             if not oppLbl.Parent then break end
             local s = "Opponent: " .. (currentTarget and currentTarget.Name or "none")
             if spacing and spacing.B then
                 s = s .. string.format("  ·  you %.1f/s, them %.1f/s", Tug.rate(spacing.A.hits), Tug.rate(spacing.B.hits))
             end
             oppLbl.Text = s
+            local shaking = spacing and spacing.amp > 0
+            if shaking then
+                shakeLbl.Text, shakeLbl.TextColor3 = "SHAKING", PINK
+            elseif not SPACING.shake then
+                shakeLbl.Text, shakeLbl.TextColor3 = "SHAKE WHEN BOTH FAST is off", GREY
+            elseif not (spacing and spacing.B) then
+                shakeLbl.Text, shakeLbl.TextColor3 = "pick an opponent below to shake with", GREY
+            else
+                shakeLbl.Text, shakeLbl.TextColor3 = string.format("shakes at %.1f notes/s each, within %.0f s", SPACING.shakeAt, SPACING.shakeWithin), GREY
+            end
         end
     end)
     y = y + 22
@@ -15950,7 +16512,8 @@ function F.buildSpacingUI(page, startY)
         { key = "theyStop",    label = "THEY'VE STOPPED AFTER (s)", min = 0.2, max = 3,  fmt = "%.2f" },
         { key = "minGap",      label = "MINIMUM GAP (studs)",     min = 0,    max = 10,  fmt = "%.2f" },
         { key = "shakeAt",     label = "SHAKE AT (notes/s, both)", min = 1,   max = 8,   fmt = "%.1f" },
-        { key = "shakeAmt",    label = "SHAKE SIZE (studs)",      min = 0.02, max = 0.5, fmt = "%.2f" },
+        { key = "shakeWithin", label = "BOTH FAST WITHIN (s, for turns)", min = 0.5, max = 10, fmt = "%.1f" },
+        { key = "shakeSize",   label = "SHAKE SIZE (%)",          min = 0,    max = 100, fmt = "%.0f" },
     }
     for _, row in ipairs(rows) do
         F.makeLabel(page, row.label, UDim2.new(0,8,0,y), UDim2.new(0,290,0,18), C(160,160,160), Enum.TextXAlignment.Left, 10)
@@ -19559,6 +20122,9 @@ function F.buildAirSection(pg, y)
     slider("window",    "TIMING WINDOW, EARLY OR LATE (s)", "%.2f")
     slider("clashTime", "CLASH TIME (s)", "%.1f")
     slider("shake",     "CLASH VIBRATION", "%.0f%%")
+    local tryBtn = F.makeBtn(pg, "TRY THE SHAKE (while you fly)", UDim2.new(0,8,0,y), UDim2.new(0,388,0,26), C(35,35,55), nil, 9)
+    tryBtn.MouseButton1Click:Connect(function() Air.tryShake() end)
+    y = y + 30
     toggle(8, 190, "flashes", "FLASHES: ON", "FLASHES: OFF")
     toggle(206, 190, "camKick", "CAMERA KICK: ON", "CAMERA KICK: OFF")
     y = y + 30
@@ -20606,6 +21172,142 @@ end
 -- ============================================================
 --  COPY TAB — copy a player's moves, or take their animations
 -- ============================================================
+-- NPC RAP, at the bottom of the COPY tab. Returns where it ends.
+function F.buildNpcRapSection(pg, y)
+    local C = Color3.fromRGB
+    local N = Copy.npc
+    local PINK, GREY, GREEN, OFF = C(255,80,180), C(130,130,150), C(60,190,120), C(35,35,55)
+
+    F.makeDivider(pg, y, PINK); y = y + 6
+    local title = F.makeLabel(pg, "🎤 NPC RAP", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,22), PINK, Enum.TextXAlignment.Left, 14)
+    title.Font = Enum.Font.GothamBlack
+    y = y + 24
+    local help = F.makeLabel(pg, "Walk up to an NPC (a character no player controls) and click it: it stops and raps along with your notes, with your own poses on your own keys. Press the STOP KEY when you're done. ONLY YOU SEE IT: the game's NPC is hidden for you and a copy of it stands in its place, so nobody else sees it rap, and the real one carries on and shows again when you stop. A body of a different kind from yours (R6 or R15) can't play your poses, so it does simple arm poses.",
+        UDim2.new(0,8,0,y), UDim2.new(1,-16,0,96), GREY, Enum.TextXAlignment.Left, 9)
+    help.TextWrapped = true
+    help.TextYAlignment = Enum.TextYAlignment.Top
+    y = y + 100
+
+    local onBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,250,0,32), OFF, nil, 10)
+    F.makeLabel(pg, "STOP KEY", UDim2.new(0,262,0,y), UDim2.new(0,52,0,32), C(160,160,160), Enum.TextXAlignment.Left, 9)
+    local keyBtn = F.makeBtn(pg, N.key, UDim2.new(0,316,0,y), UDim2.new(0,80,0,32), C(25,35,48), nil, 10)
+    keyBtn.MouseButton1Click:Connect(function()
+        keyBtn.Text = "..."
+        keyBtn.BackgroundColor3 = C(0,200,255)
+        local conn
+        conn = F.own(UserInputService.InputBegan:Connect(function(inp)
+            if inp.KeyCode and inp.KeyCode.Name ~= "Unknown" and not inp.KeyCode.Name:match("Mouse") then
+                N.key = inp.KeyCode.Name
+                keyBtn.Text = N.key
+                keyBtn.BackgroundColor3 = C(25,35,48)
+                if Keys.refresh then Keys.refresh() end
+                conn:Disconnect()
+                if N.refreshUI then N.refreshUI() end
+            end
+        end))
+    end)
+    y = y + 38
+
+    local stopBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,388,0,30), OFF, nil, 10)
+    stopBtn.MouseButton1Click:Connect(function() Copy.npcStop("stopped") end)
+    y = y + 36
+
+    local lines = {}
+    for i = 1, 2 do
+        local l = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,14), C(160,160,180), Enum.TextXAlignment.Left, 9)
+        l.TextTruncate = Enum.TextTruncate.AtEnd
+        lines[i] = l
+        y = y + 15
+    end
+    y = y + 6
+
+    local function paint()
+        if not onBtn.Parent then return end
+        onBtn.Text = N.on and "CLICK AN NPC TO RAP: ON" or "CLICK AN NPC TO RAP: OFF"
+        onBtn.BackgroundColor3 = N.on and GREEN or OFF
+        keyBtn.Text = (keyBtn.Text == "...") and "..." or N.key
+        stopBtn.Text = N.clone and ("STOP THE NPC (or press " .. N.key .. ")") or "STOP THE NPC"
+        stopBtn.BackgroundColor3 = N.clone and C(170,35,35) or OFF
+        if N.clone then
+            local me = character and character:FindFirstChild("HumanoidRootPart")
+            local d = (me and N.pos) and (me.Position - N.pos).Magnitude or 0
+            lines[1].Text = string.format("rapping: %s  |  %.0f studs away  |  %s", N.model and N.model.Name or "?", d,
+                N.simple and ("simple arm poses (" .. N.why .. ")") or "your poses")
+            lines[1].TextColor3 = PINK
+            lines[2].Text = string.format("%d notes  ·  press %s when you're done%s", N.presses or 0, N.key,
+                N.youToo and "" or "  ·  you don't pose")
+            lines[2].TextColor3 = C(160,160,180)
+        else
+            lines[1].Text = N.on and "walk up to an NPC and click it" or "turn it on, then click an NPC near you"
+            lines[1].TextColor3 = GREY
+            lines[2].Text = N.msg or ""
+            lines[2].TextColor3 = ((N.msg or ""):find("away", 1, true) or (N.msg or ""):sub(1, 5) == "could"
+                or (N.msg or ""):sub(1, 4) == "that") and C(255,160,40) or GREY
+        end
+    end
+    N.refreshUI = paint
+    onBtn.MouseButton1Click:Connect(function()
+        N.on = not N.on
+        if not N.on then Copy.npcStop("stopped: you turned it off") end
+        paint()
+    end)
+    task.spawn(function()
+        while F.alive do
+            task.wait(0.2)
+            if not onBtn.Parent then break end
+            paint()
+        end
+    end)
+
+    local function toggle(x, atY, key, onTxt, offTxt)
+        local b = F.makeBtn(pg, "", UDim2.new(0,x,0,atY), UDim2.new(0,190,0,28), OFF, nil, 9)
+        local function show()
+            b.Text = N[key] and onTxt or offTxt
+            b.BackgroundColor3 = N[key] and GREEN or OFF
+        end
+        b.MouseButton1Click:Connect(function()
+            N[key] = not N[key]
+            show()
+            paint()
+        end)
+        show()
+    end
+    toggle(8, y, "faceYou", "FACE YOU: ON", "FACE YOU: OFF")
+    toggle(206, y, "youToo", "YOU POSE TOO: ON", "YOU POSE TOO: OFF")
+    y = y + 34
+    toggle(8, y, "swapLR", "SWAP LEFT / RIGHT: ON", "SWAP LEFT / RIGHT: OFF")
+    local styleBtn = F.makeBtn(pg, "", UDim2.new(0,206,0,y), UDim2.new(0,190,0,28), OFF, nil, 9)
+    local function showStyle()
+        styleBtn.Text = (N.style == "SIMPLE") and "POSES: SIMPLE ARMS" or "POSES: YOURS (AUTO)"
+        styleBtn.BackgroundColor3 = (N.style == "SIMPLE") and C(0,140,190) or OFF
+    end
+    styleBtn.MouseButton1Click:Connect(function()
+        N.style = (N.style == "SIMPLE") and "AUTO" or "SIMPLE"
+        showStyle()
+        if N.model then Copy.npcStart(N.model) end      -- the one rapping now switches over
+        paint()
+    end)
+    showStyle()
+    y = y + 36
+
+    local function slider(key, label, lo, hi, fmt)
+        F.makeLabel(pg, label, UDim2.new(0,8,0,y), UDim2.new(0,270,0,18), C(160,160,160), Enum.TextXAlignment.Left, 10)
+        local vlbl = F.makeLabel(pg, string.format(fmt, N[key]), UDim2.new(0,286,0,y), UDim2.new(0,110,0,18),
+            PINK, Enum.TextXAlignment.Right, 10)
+        F.regText(vlbl)
+        F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), lo, hi, N[key], function(val)
+            N[key] = math.clamp(val, lo, hi)
+            vlbl.Text = string.format(fmt, N[key])
+        end)
+        y = y + 44
+    end
+    slider("range", "CLICK RANGE (studs)", 4, 40, "%.0f")
+    slider("backAfter", "BACK TO STANDING AFTER YOU LET GO (s)", 0, 2, "%.2f")
+
+    paint()
+    return y + 6
+end
+
 function F.buildTab_Copy(pages)
     local pg = pages["👯 COPY"]
     local C = Color3.fromRGB
@@ -20748,6 +21450,7 @@ function F.buildTab_Copy(pages)
     seenPad.PaddingTop = UDim.new(0,4); seenPad.PaddingLeft = UDim.new(0,4); seenPad.PaddingRight = UDim.new(0,4)
     seenPad.Parent = slist
     y = y + 306
+    F.buildNpcRapSection(pg, y + 8)
 
     -- ---- the player list ----
     local function fillPlayers()
@@ -21759,6 +22462,7 @@ function F.teardown()
     pcall(Fall.unbindShake)
     pcall(function() Air.stop(); Air.unbindFoe(); Air.stopAnims(0) end)
     pcall(function() Fly.tugStop(); Fly.tugUnbind() end)
+    pcall(function() Copy.npcStop() end)
     pcall(function() Copy.setTarget(nil) end)
     pcall(Vid.stopStage)
     pcall(Vid.stop)
