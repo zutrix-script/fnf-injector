@@ -33,6 +33,17 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.10.0
+      * A cleaner menu: the busy backdrop (halftone dots, speed stripes,
+        the graffiti tag, the arrow stickers) is gone, and the title
+        stripes, section panels and their edges are lighter.
+      * NEW: FALLING ARROWS behind the menu. Notes fall down four lanes
+        in their colours, one on each beat of the idle BPM, and pop at
+        the bottom. Turn them off in SETTINGS > MENU SIZE.
+      * NEW: soft drop shadows under the menu and the CUTTER preview.
+        SPLIT SCREEN fills the screen, so its two views get a shade along
+        the middle and the bottom instead.
+
     v7.9.2
       * Added Air.fightByPlayer and Air.addFight(player, amount): a 0 to
         100 aerial fight count for each player, forgotten when they
@@ -449,7 +460,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.9.2"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.10.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1079,6 +1090,7 @@ local Mobile = {
 local Menu = {
     auto  = true,   -- shrink to fit small screens (phones), never grow past normal
     scale = 1,      -- your own size on top of that
+    rain  = true,   -- FALLING ARROWS behind the menu
     main = nil, scaleObj = nil, current = 1, clamping = false,
     W = 440, H = 620,
 }
@@ -2435,6 +2447,10 @@ function Split.makeSide(parent, xScale, title, tint, rotKey)
     vp.LightDirection = Vector3.new(-0.4, -1, -0.3)
     vp.ZIndex = F.silZ(120)
     vp.Parent = parent
+    -- it fills half the screen, so nothing can sit behind it: a shade along
+    -- the middle and the bottom instead
+    Funk.edgeShadow(vp, (xScale == 0) and "right" or "left", F.silZ(121), 70)
+    Funk.edgeShadow(vp, "bottom", F.silZ(121), 110)
 
     local wm = Instance.new("WorldModel"); wm.Parent = vp
     local cam = Instance.new("Camera"); cam.FieldOfView = 55; cam.Parent = vp
@@ -3743,7 +3759,7 @@ function Save.collect()
         copy = { walkToo = Copy.walkToo, sync = Copy.sync, speed = Copy.speed, into = Copy.into,
                  mode = Copy.mode, swapLR = Copy.swapLR, learned = Copy.learned },
 
-        menu = { auto = Menu.auto, scale = Menu.scale },
+        menu = { auto = Menu.auto, scale = Menu.scale, rain = Menu.rain },
 
         cam2 = { pulseEvery = Cam2.pulseEvery, beatShake = Cam2.beatShake,
                  oppZoom = Cam2.oppZoom, oppZoomPower = Cam2.oppZoomPower, oppAim = Cam2.oppAim,
@@ -14558,39 +14574,13 @@ end
 
 -- ---------- the window ----------
 -- Dots that shrink the further they sit from `origin` (grid cells).
-function Funk.halftone(parent, anchor, origin, cols, rows, col, tr)
-    local STEP, BIG = 12, 7
-    local holder = Funk.make("Frame", parent, {
-        Name = "Halftone", BackgroundTransparency = 1, AnchorPoint = anchor,
-        Position = UDim2.new(anchor.X, 0, anchor.Y, 0),
-        Size = UDim2.new(0, cols * STEP, 0, rows * STEP), ZIndex = 0,
-    })
-    local reach = math.sqrt(cols * cols + rows * rows) * 0.62
-    for gx = 0, cols - 1 do
-        for gy = 0, rows - 1 do
-            local d = math.sqrt((gx - origin.X) ^ 2 + (gy - origin.Y) ^ 2)
-            local size = BIG * (1 - d / reach)
-            if size >= 1.6 then
-                local dot = Funk.make("Frame", holder, {
-                    AnchorPoint = Vector2.new(0.5, 0.5),
-                    Position = UDim2.new(0, gx * STEP + STEP / 2 + (gy % 2) * STEP / 2, 0, gy * STEP + STEP / 2),
-                    Size = UDim2.new(0, size, 0, size),
-                    BackgroundColor3 = col, BackgroundTransparency = tr, BorderSizePixel = 0, ZIndex = 0,
-                })
-                Funk.make("UICorner", dot, { CornerRadius = UDim.new(1, 0) })
-            end
-        end
-    end
-    return holder
-end
-
 -- The window itself: a rim in every colour that slowly turns, indigo lit
--- purple from the top left, halftone dots, speed stripes, a graffiti tag
--- and arrow stickers, all faint enough to read over.
+-- purple from the top left, and notes falling down four lanes behind it
+-- all (Funk.makeRain).
 function Funk.dressMain(main)
     Funk.main = main
     main.BackgroundColor3 = Color3.new(1, 1, 1)   -- the gradient below carries the colour
-    local rim = Funk.make("UIStroke", main, { Name = "FunkRim", Thickness = 2.5, Color = Color3.new(1, 1, 1),
+    local rim = Funk.make("UIStroke", main, { Name = "FunkRim", Thickness = 2, Color = Color3.new(1, 1, 1),
         Transparency = 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
     Funk.rim = rim
     Funk.rimGrad = Funk.make("UIGradient", rim, { Color = ColorSequence.new({
@@ -14606,39 +14596,11 @@ function Funk.dressMain(main)
         ColorSequenceKeypoint.new(1,    Color3.fromRGB(10, 6, 34)),
     }) })
 
+    -- behind everything: only the notes falling down their lanes
     local pat = Funk.make("Frame", main, { Name = "FunkPattern", Size = UDim2.new(1, 0, 1, 0),
         BackgroundTransparency = 1, ZIndex = 0 })
     Funk.pattern = pat
-    Funk.halftone(pat, Vector2.new(1, 1), Vector2.new(13, 12), 14, 13, Funk.CYAN, 0.8)     -- bottom right
-    Funk.halftone(pat, Vector2.new(0, 0.42), Vector2.new(0, 6), 12, 13, Funk.PINK, 0.84)   -- left side
-    for i = 1, 5 do
-        Funk.make("Frame", pat, {
-            AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0, 900, 0, 10 + i * 5),
-            Position = UDim2.new(0.5, 0, 0, 250 + i * 50), Rotation = -24,
-            BackgroundColor3 = (i % 2 == 0) and Funk.PURPLE or Funk.CYAN,
-            BackgroundTransparency = 0.95, BorderSizePixel = 0, ZIndex = 0,
-        })
-    end
-    Funk.make("TextLabel", pat, {
-        Name = "Tag", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1),
-        Size = UDim2.new(0, 320, 0, 96), Position = UDim2.new(0, -4, 1, 4), Rotation = -8,
-        Text = "FUNKIN'", FontFace = Funk.TAG, TextSize = 76,
-        TextColor3 = Funk.PINK, TextTransparency = 0.86, ZIndex = 0,
-    })
-    for _, s in ipairs({
-        { "◄", Funk.PINK,  0.86, 0.30, 62, -12 },
-        { "▼", Funk.CYAN,  0.10, 0.66, 48,   8 },
-        { "▲", Funk.GREEN, 0.90, 0.62, 52,  14 },
-        { "►", Funk.RED,   0.58, 0.95, 42,  -6 },
-        { "♪", Funk.YELLOW, 0.38, 0.45, 44, -10 },
-    }) do
-        Funk.make("TextLabel", pat, {
-            BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
-            Size = UDim2.new(0, 80, 0, 80), Position = UDim2.new(s[3], 0, s[4], 0), Rotation = s[6],
-            Text = s[1], FontFace = Funk.FONT, TextSize = s[5],
-            TextColor3 = s[2], TextTransparency = 0.86, ZIndex = 0,
-        })
-    end
+    Funk.makeRain(pat)
     return pat
 end
 
@@ -14658,7 +14620,7 @@ function Funk.dressTitle(bar)
         Funk.make("Frame", clip, {
             AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0, 12, 0, 90),
             Position = UDim2.new(0, i * 34, 0.5, 0), Rotation = 30,
-            BackgroundColor3 = Color3.fromRGB(255, 186, 40), BackgroundTransparency = 0.55,
+            BackgroundColor3 = Color3.fromRGB(255, 186, 40), BackgroundTransparency = 0.8,
             BorderSizePixel = 0, ZIndex = 0,
         })
     end
@@ -14890,9 +14852,9 @@ function Funk.panel(holder, y, h, col, n)
     local p = Funk.make("Frame", holder, { Name = "Section" .. n,
         Position = UDim2.new(0, 3, 0, y), Size = UDim2.new(1, -11, 0, h),
         BackgroundColor3 = Funk.mono and Color3.new(0, 0, 0) or Funk.PANEL,
-        BackgroundTransparency = 0.22, BorderSizePixel = 0 })
+        BackgroundTransparency = 0.34, BorderSizePixel = 0 })
     Funk.make("UICorner", p, { CornerRadius = UDim.new(0, 4) })
-    Funk.make("UIStroke", p, { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = col, Thickness = 1.5, Transparency = 0.3 })
+    Funk.make("UIStroke", p, { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = col, Thickness = 1, Transparency = 0.45 })
     -- the section's colour behind its title, fading out to the right
     local band = Funk.make("Frame", p, { Name = "Band", Size = UDim2.new(1, 0, 0, math.min(28, h)),
         BackgroundColor3 = col, BackgroundTransparency = 0.8, BorderSizePixel = 0 })
@@ -14904,6 +14866,152 @@ function Funk.panel(holder, y, h, col, n)
     Funk.make("Frame", p, { Name = "Mark", Size = UDim2.new(0, 3, 0, math.min(18, h - 6)),
         Position = UDim2.new(0, 0, 0, 5), BackgroundColor3 = col, BorderSizePixel = 0 })
     return p
+end
+
+-- ---------- shadows ----------
+-- A soft drop shadow: a few dark rounded layers, each a little bigger and
+-- fainter, nudged down. It sits next to its frame, not inside it (a
+-- ViewportFrame or a clipping panel would cut it off), one step under it,
+-- and follows its spot, size, turn, visibility and UIScale.
+Funk.SHADOW = { layers = 5, spread = 3, drop = 5, each = 0.89 }
+
+function Funk.dropShadow(target, opts)
+    opts = opts or {}
+    local S = Funk.SHADOW
+    local spread, drop, radius = opts.spread or S.spread, opts.drop or S.drop, opts.radius or 6
+    local holder = Funk.make("Frame", target.Parent, {
+        Name = target.Name .. "Shadow", BackgroundTransparency = 1, BorderSizePixel = 0,
+        ZIndex = math.max(target.ZIndex - 1, 0),
+    })
+    for i = 1, opts.layers or S.layers do
+        local g = i * spread
+        local layer = Funk.make("Frame", holder, {
+            Name = "Layer" .. i, Position = UDim2.new(0, -g, 0, drop - g), Size = UDim2.new(1, 2 * g, 1, 2 * g),
+            BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = opts.each or S.each,
+            BorderSizePixel = 0, ZIndex = holder.ZIndex,
+        })
+        Funk.make("UICorner", layer, { CornerRadius = UDim.new(0, radius + g) })
+    end
+    local mirror = Funk.make("UIScale", holder, {})
+    local function sync()
+        holder.AnchorPoint = target.AnchorPoint
+        holder.Position = target.Position
+        holder.Size = target.Size
+        holder.Rotation = target.Rotation
+        holder.Visible = target.Visible
+    end
+    for _, p in ipairs({ "AnchorPoint", "Position", "Size", "Rotation", "Visible" }) do
+        target:GetPropertyChangedSignal(p):Connect(sync)
+    end
+    local function watchScale(sc)
+        mirror.Scale = sc.Scale
+        sc:GetPropertyChangedSignal("Scale"):Connect(function() mirror.Scale = sc.Scale end)
+    end
+    local sc = target:FindFirstChildOfClass("UIScale")
+    if sc then watchScale(sc) end
+    target.ChildAdded:Connect(function(c) if c:IsA("UIScale") then watchScale(c) end end)
+    target:GetPropertyChangedSignal("Parent"):Connect(function() holder.Parent = target.Parent end)
+    sync()
+    return holder
+end
+
+-- A shade inside a frame along one edge, fading in: for a ViewportFrame
+-- that fills the screen, so nothing can sit behind it.
+function Funk.edgeShadow(parent, side, z, depth, dark)
+    depth = depth or 70
+    local f = Funk.make("Frame", parent, { Name = "EdgeShadow_" .. side, BackgroundColor3 = Color3.new(0, 0, 0),
+        BorderSizePixel = 0, ZIndex = z or 1 })
+    local grad = Funk.make("UIGradient", f, { Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, dark or 0.4), NumberSequenceKeypoint.new(1, 1),
+    }) })
+    if side == "left" then
+        f.Size = UDim2.new(0, depth, 1, 0)
+    elseif side == "right" then
+        f.AnchorPoint, f.Position, f.Size = Vector2.new(1, 0), UDim2.new(1, 0, 0, 0), UDim2.new(0, depth, 1, 0)
+        grad.Rotation = 180
+    elseif side == "top" then
+        f.Size = UDim2.new(1, 0, 0, depth)
+        grad.Rotation = 90
+    else
+        f.AnchorPoint, f.Position, f.Size = Vector2.new(0, 1), UDim2.new(0, 0, 1, 0), UDim2.new(1, 0, 0, depth)
+        grad.Rotation = -90
+    end
+    return f
+end
+
+-- ---------- falling arrows ----------
+-- Notes fall down four lanes behind the menu, one on each beat of the idle
+-- BPM (now and then two at once), and pop when they reach the bottom. A
+-- pool of labels moved by tweens: nothing runs every frame. None in Mono,
+-- with the menu folded, or with FALLING ARROWS off in SETTINGS.
+Funk.RAIN = { pool = 16, size = 34, fall = 3.4, hit = 0.88, alpha = 0.3, chord = 0.22 }
+Funk.LANES = { "LEFT", "DOWN", "UP", "RIGHT" }
+Funk.TURN = { LEFT = -90, DOWN = 180, UP = 0, RIGHT = 90 }
+
+function Funk.makeRain(parent)
+    local R = Funk.RAIN
+    local rain = Funk.make("Frame", parent, { Name = "FunkRain", Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1, ZIndex = 1, Visible = Menu.rain ~= false })
+    local free = {}
+    for i = 1, R.pool do
+        local a = Funk.make("TextLabel", rain, {
+            Name = "Note" .. i, BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
+            Size = UDim2.new(0, R.size, 0, R.size), Text = "▲", Font = Enum.Font.GothamBlack, TextSize = R.size,
+            TextColor3 = Color3.new(1, 1, 1), TextStrokeColor3 = Funk.INK,
+            TextTransparency = 1, TextStrokeTransparency = 1, Visible = false, ZIndex = 1,
+        })
+        free[i] = { label = a, scale = Funk.make("UIScale", a, {}), pool = free }
+    end
+    Funk.rain, Funk.rainFree = rain, free
+    task.spawn(function()
+        while F.alive and rain.Parent do
+            if not Funk.rainBeat(rain) then break end
+            local beat = 60 / math.clamp(tonumber(idleBPM) or 100, 40, 260)
+            while beat < 0.3 do beat = beat * 2 end      -- a fast song: every other beat
+            task.wait(beat)
+        end
+    end)
+    return rain
+end
+
+-- one beat: a note in a lane, now and then a second one in another lane
+function Funk.rainBeat(rain)
+    if rain ~= Funk.rain or not rain.Parent then return false end      -- an older menu's
+    rain.Visible = Menu.rain ~= false
+    local main = Funk.main
+    if not rain.Visible or Funk.mono or not (main and main.Visible) or main.AbsoluteSize.Y < 120 then return true end
+    local lane = math.random(1, 4)
+    Funk.dropNote(lane)
+    if math.random() < Funk.RAIN.chord then Funk.dropNote((lane + math.random(0, 2)) % 4 + 1) end
+    return true
+end
+
+function Funk.dropNote(lane)
+    local n = table.remove(Funk.rainFree)
+    if not n then return nil end
+    local R, dir = Funk.RAIN, Funk.LANES[lane]
+    local a, sc = n.label, n.scale
+    local x = (lane - 0.5) / 4
+    a.Rotation = Funk.TURN[dir]
+    a.TextColor3 = ARROW_COLORS[dir].hit
+    a.TextTransparency, a.TextStrokeTransparency = R.alpha, R.alpha
+    sc.Scale = 1
+    a.Position = UDim2.new(x, 0, 0, -R.size)
+    a.Visible = true
+    local fall = TweenService:Create(a, TweenInfo.new(R.fall, Enum.EasingStyle.Linear), { Position = UDim2.new(x, 0, R.hit, 0) })
+    fall.Completed:Connect(function()
+        -- the hit: a pop, and it's gone
+        local ti = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        TweenService:Create(sc, ti, { Scale = 1.35 }):Play()
+        local fade = TweenService:Create(a, ti, { TextTransparency = 1, TextStrokeTransparency = 1 })
+        fade.Completed:Connect(function()
+            a.Visible = false
+            table.insert(n.pool, n)
+        end)
+        fade:Play()
+    end)
+    fall:Play()
+    return n
 end
 
 -- ---------- motion ----------
@@ -14949,7 +15057,7 @@ function Funk.applyTheme(name)
     if Funk.bodyGrad then Funk.bodyGrad.Enabled = not mono end
     if Funk.pattern then Funk.pattern.Visible = not mono end
     if Funk.rimGrad then Funk.rimGrad.Enabled = not mono end
-    if Funk.rim then Funk.rim.Thickness = mono and 1.6 or 2.5 end
+    if Funk.rim then Funk.rim.Thickness = mono and 1.6 or 2 end
     if Funk.titleBar and Funk.titleBar.Parent then
         Funk.titleBar.BackgroundColor3 = mono and Color3.new(0, 0, 0) or Funk.MENU
         if Funk.stripes then Funk.stripes.Visible = not mono end
@@ -17862,6 +17970,7 @@ function F.buildTab_Cutter(pages)
     vp.LightDirection = Vector3.new(-0.5,-1,-0.4)
     vp.Parent = pg
     F.uiCorner(vp, UDim.new(0,10))
+    Funk.dropShadow(vp, { radius = 10 })
     local vpStroke = F.uiStroke(vp, THEMES[currentThemeName].accent, 1.5)
     F.regStroke(vpStroke)
     Cut.vp = vp
@@ -22331,6 +22440,20 @@ function F.buildTab_Settings(pages)
         Menu.fit()
     end, { limit = { 0.3, 1.6 } })
 
+    -- FALLING ARROWS behind the menu
+    local rainBtn = F.makeBtn(pg6, "", UDim2.new(0,8,0,msY+136), UDim2.new(0,190,0,28), Color3.fromRGB(35,35,55), nil, 10)
+    F.makeLabel(pg6, "notes fall behind the menu on the idle BPM", UDim2.new(0,206,0,msY+136), UDim2.new(1,-214,0,28),
+        Color3.fromRGB(130,130,150), Enum.TextXAlignment.Left, 9).TextWrapped = true
+    local function paintRain()
+        rainBtn.Text = (Menu.rain ~= false) and "FALLING ARROWS: ON" or "FALLING ARROWS: OFF"
+        rainBtn.BackgroundColor3 = (Menu.rain ~= false) and Color3.fromRGB(60,160,220) or Color3.fromRGB(35,35,55)
+    end
+    rainBtn.MouseButton1Click:Connect(function()
+        Menu.rain = not (Menu.rain ~= false)
+        if Funk.rain then Funk.rain.Visible = Menu.rain end
+        paintRain()
+    end)
+    paintRain()
 end
 
 function F.buildGUI()
@@ -22365,8 +22488,10 @@ function F.buildGUI()
     main.BorderSizePixel = 0; main.Active = true; main.Draggable = true
     main.ClipsDescendants = true
     main.Parent = sg; F.uiCorner(main, UDim.new(0,6))
-    -- rim in every colour, indigo body, halftone, stripes, graffiti (FUNKIN' SKIN)
+    -- rim in every colour, indigo body, falling arrows (FUNKIN' SKIN), and a
+    -- soft shadow under the whole panel
     local pattern = Funk.dressMain(main)
+    Funk.dropShadow(main, { radius = 6, drop = 6, layers = 6 })
 
     notesLayer = Instance.new("Frame")
     notesLayer.Size = UDim2.new(1,0,1,0); notesLayer.BackgroundTransparency = 1
