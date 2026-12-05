@@ -33,6 +33,11 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.9.2
+      * Added Air.fightByPlayer and Air.addFight(player, amount): a 0 to
+        100 aerial fight count for each player, forgotten when they
+        leave. Nothing adds to it yet.
+
     v7.9.1
       * The box at the end of a slider has no limits now: type a number
         past either end and that's the setting (the slider sits at its
@@ -444,7 +449,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.9.1"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.9.2"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -5685,6 +5690,20 @@ Air.LIMITS = {
 Air.FLAGS = { "cruise", "flashes", "camKick" }
 -- typed past the slider: these keep limits (speeds, 40 at most)
 Air.HARD = { chargeSpeed = true, backSpeed = true, knockSpeed = true, cruiseSpeed = { 0, 40 } }
+
+-- a 0 to 100 aerial fight count for each player, forgotten when they leave.
+-- (fields on Air, not new locals: the main chunk is near Luau's 200)
+Air.fightByPlayer = {}
+
+function Air.addFight(player, amount)
+    local current = Air.fightByPlayer[player] or 0
+    Air.fightByPlayer[player] = math.clamp(current + amount, 0, 100)
+    return Air.fightByPlayer[player]
+end
+
+F.own(Players.PlayerRemoving:Connect(function(player)
+    Air.fightByPlayer[player] = nil
+end))
 
 function Air.saveData()
     local d = { hitAnim = Air.hitAnim }
