@@ -33,6 +33,25 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.11.0
+      * AERIAL FIGHT: no more timed charges. Each pose dashes you at them
+        at DASH SPEED (40 studs a second): from the usual 12 studs apart
+        you reach them in about a fifth of a second. Your hit lands and
+        you bounce back out to FIGHTING DISTANCE at BOUNCE-BACK SPEED,
+        now 40 to start with (a save from before with the old 20 gets 40
+        too). A pose mid-dash doesn't start another, so mashing doesn't
+        speed it up. A dash that can't reach them knocks you back, and
+        reaching them as they hit a pose is still a CLASH. TIME BETWEEN
+        CHARGES is gone.
+      * NEW: DASH EFFECTS, on your screen only: afterimages of you left
+        behind as you dash, speed lines rushing in round the edge, and a
+        quick widen of your view. Reaching them gives a soft white flash
+        (FLASHES) and a camera kick (CAMERA KICK). Everyone else sees
+        your character dash in and bounce off.
+        EVERYONE SEES: your dashes, bounces, knockbacks, vibrating and
+        cruising. ONLY YOU SEE: the afterimages, speed lines, view widen,
+        flashes and camera kicks.
+
     v7.10.0
       * A cleaner menu: the busy backdrop (halftone dots, speed stripes,
         the graffiti tag, the arrow stickers) is gone, and the title
@@ -460,7 +479,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.10.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.11.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -703,28 +722,28 @@ local Fly = {
 --  AERIAL FIGHT STATE (see AERIAL FIGHT)
 -- ============================================================
 local Air = {
-    fightDist   = 12,       -- studs apart between charges
-    contact     = 3.5,      -- studs apart when a charge reaches them
-    gap         = 1.5,      -- seconds between charges
-    window      = 0.15,     -- seconds early or late a pose still counts
-    knock       = 3,        -- studs a missed charge knocks you back
+    fightDist   = 12,       -- studs apart between dashes
+    contact     = 3.5,      -- studs apart when a dash reaches them
+    window      = 0.15,     -- seconds apart your hit and theirs still CLASH
+    knock       = 3,        -- studs a dash that can't reach them knocks you back
     clashTime   = 1,        -- seconds a clash vibrates you
     shake       = 60,       -- % how hard a clash vibrates you
-    chargeSpeed = 40,       -- studs/s (everything here: 40 at most)
-    backSpeed   = 20,       -- studs/s back out to fighting distance
+    chargeSpeed = 40,       -- DASH SPEED, studs/s (everything here: 40 at most)
+    backSpeed   = 40,       -- studs/s you bounce back out to fighting distance
     knockSpeed  = 30,       -- studs/s
     cruise      = true,     -- AUTO CRUISE: the fight travels through the air
     cruiseSpeed = 12,       -- studs/s
     cruiseTurn  = 8,        -- degrees a second the course curves
-    flashes     = true,     -- flashes at the hits (only you see)
-    camKick     = true,     -- your camera kicks on hits (only you see)
+    flashes     = true,     -- flashes when you reach them (only you see)
+    camKick     = true,     -- your camera kicks when you reach them (only you see)
+    dashFx      = true,     -- DASH EFFECTS: afterimages, speed lines, view widen (only you see)
     hitAnim     = "",       -- "" = your character's own fall animation
 
     -- live
     on = false, phase = "OFF", phaseT = 0, foe = nil, foeConn = nil, foeCharConn = nil, gen = 0,
     arrive = nil, press = nil, theirs = {}, backing = false, knockDir = nil, knockLeft = 0,
     tilt = 0, tiltKick = 0, jit = Vector3.new(0, 0, 0), shakeT0 = 0, shakeUntil = 0,
-    stats = { onTime = 0, missed = 0, clashes = 0 }, last = "", msg = "", starting = false,
+    stats = { hits = 0, missed = 0, clashes = 0 }, last = "", msg = "", starting = false,
     lagT = 0, lagV = 0.15, hitN = 0, tracks = {}, tracksFor = nil, refreshUI = nil,
 }
 
@@ -2264,6 +2283,7 @@ function CameraSystem:_update(dt)
     if Chaos.enabled then
         finalCF, finalFOV = Chaos.apply(finalCF, finalFOV, dt)
     end
+    finalFOV = finalFOV + Air.fovNow()     -- AERIAL FIGHT: a dash widens your view
     cam.CFrame = finalCF
     cam.FieldOfView = finalFOV
 
@@ -5590,7 +5610,7 @@ function Fly.step(dt)
         Fly.partnerRoot, Fly.facing = r, name or ""
     end
     local face = Fly.frame()
-    local airMove = Air.on and Air.step(dt, now) or Fly.ZERO     -- AERIAL FIGHT: charges, knockback, cruise
+    local airMove = Air.on and Air.step(dt, now) or Fly.ZERO     -- AERIAL FIGHT: dashes, bounces, knockback, cruise
     local tugMove = Fly.tug.on and Fly.tugStep(dt) or Fly.ZERO    -- AIR TUG OF WAR: your notes and theirs
 
     -- move keys move the spot you hover at; Space and Ctrl take it up and down
@@ -5669,7 +5689,7 @@ function Fly.step(dt)
         Fly.tilt = Fly.tilt:Lerp(want, 1 - math.exp(-8 * dt))
         rot = rot * CFrame.Angles(Fly.tilt.X, 0, Fly.tilt.Z)
     end
-    if Air.tilt ~= 0 then rot = rot * CFrame.Angles(Air.tilt, 0, 0) end   -- into a charge, thrown back by a miss
+    if Air.tilt ~= 0 then rot = rot * CFrame.Angles(Air.tilt, 0, 0) end   -- into a dash, thrown back by a bounce
     Air.vibrate(root, rot, dt, now)        -- root.CFrame: shaking in a clash, else just turned
     root.AssemblyAngularVelocity = Fly.ZERO
 
@@ -5679,15 +5699,18 @@ end
 -- ============================================================
 --  AERIAL FIGHT (FLY tab)
 --  A fight in the air with who you fly with. Nobody takes damage.
---  You charge at them, over and over. Hit a pose right as you reach
---  them and your hit lands; miss it and you're knocked back. If they
---  hit a pose at that same moment too, it's a CLASH: you lock
---  together and vibrate in the air. AUTO CRUISE carries the fight
---  across the sky while you fight.
---  Everyone sees your own character: the charges, the knockback, the
---  vibrating, the cruise. Nothing of theirs is moved: if they run
---  this too, their script does the same for them, and you travel
---  together. No text on screen: what's happening is in the tab.
+--  Each of your poses dashes you at them at DASH SPEED: reach them
+--  and your hit lands, and you bounce back out to fighting distance.
+--  A dash that can't reach them knocks you back. If they hit a pose
+--  the moment you reach them, it's a CLASH: you lock together and
+--  vibrate in the air. AUTO CRUISE carries the fight across the sky
+--  while you fight.
+--  Everyone sees your own character: the dashes, the bounces, the
+--  knockback, the vibrating, the cruise. Nothing of theirs is moved:
+--  if they run this too, their script does the same for them, and
+--  you travel together. Only you see the afterimages, speed lines,
+--  view widen, flashes and camera kicks. No text on screen: what's
+--  happening is in the tab.
 --  Every move here, all together, is 40 studs a second at most.
 -- ============================================================
 Air.ZERO = Vector3.new(0, 0, 0)
@@ -5698,12 +5721,12 @@ Air.GOLD = Color3.fromRGB(255, 220, 80)
 Air.RED  = Color3.fromRGB(255, 70, 70)
 -- what's saved, and the range each setting may be
 Air.LIMITS = {
-    fightDist = { 6, 25 }, contact = { 2.5, 6 }, gap = { 0.5, 4 }, window = { 0.05, 0.4 },
+    fightDist = { 6, 25 }, contact = { 2.5, 6 }, window = { 0.05, 0.4 },
     knock = { 0, 6 }, clashTime = { 0.3, 3 }, shake = { 0, 100 },
     chargeSpeed = { 10, 40 }, backSpeed = { 5, 40 }, knockSpeed = { 10, 40 },
     cruiseSpeed = { 0, 30 }, cruiseTurn = { 0, 30 },
 }
-Air.FLAGS = { "cruise", "flashes", "camKick" }
+Air.FLAGS = { "cruise", "flashes", "camKick", "dashFx" }
 -- typed past the slider: these keep limits (speeds, 40 at most)
 Air.HARD = { chargeSpeed = true, backSpeed = true, knockSpeed = true, cruiseSpeed = { 0, 40 } }
 
@@ -5738,6 +5761,9 @@ function Air.loadData(d)
         if type(d[k]) == "boolean" then Air[k] = d[k] end
     end
     if type(d.hitAnim) == "string" then Air.hitAnim = d.hitAnim:match("%d+") or "" end
+    -- a save from before v7.11.0 (it has TIME BETWEEN CHARGES) with the old
+    -- default back-off speed takes the new default
+    if d.gap ~= nil and tonumber(d.backSpeed) == 20 then Air.backSpeed = 40 end
 end
 
 function Air.foeRoot()
@@ -5844,6 +5870,206 @@ function Air.kick(dir)
     pcall(function() FNFCamera:RegisterDirectionalHit(dir or "UP") end)
 end
 
+-- ---------- the dash, on your screen only ----------
+-- Afterimages of you left behind as you dash, speed lines rushing in
+-- round the edge of your screen and a quick widen of your view (DASH
+-- EFFECTS); a soft white flash when you reach them (FLASHES). Nobody
+-- else sees any of it: they see your character dash in and bounce off.
+Air.FX = { lines = 16, every = 0.06, most = 3, life = 0.3, fov = 8, flashGap = 0.34 }
+Air.fovT0, Air.fovAmt, Air.fovUntil, Air.fovBase = -1e9, 0, -1e9, nil
+Air.trailN, Air.trailT, Air.flashT = 0, -1e9, -1e9
+
+-- a pose starts a dash
+function Air.dashStart(now)
+    Air.trailN, Air.trailT = 0, -1e9
+    if not Air.dashFx then return end
+    Air.trail(now)
+    pcall(Air.speedLines)
+    Air.fovKick(Air.FX.fov, now)
+end
+
+-- every frame of a dash: an afterimage every FX.every seconds, FX.most a dash
+function Air.trail(now)
+    if not Air.dashFx or Air.trailN >= Air.FX.most or now - Air.trailT < Air.FX.every then return end
+    Air.trailN, Air.trailT = Air.trailN + 1, now
+    local ok, err = pcall(Air.afterimage)
+    if not ok then F.log("aerial fight afterimage: " .. tostring(err)) end
+end
+
+-- a see-through copy of you where you are, fading out where it stands
+function Air.afterimage()
+    local char = character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local wasArch = char.Archivable
+    if not wasArch then char.Archivable = true end
+    local ok, clone = pcall(function() return char:Clone() end)
+    if not wasArch then char.Archivable = wasArch end
+    if not ok or not clone then return end
+
+    local parts = {}
+    for _, d in ipairs(clone:GetDescendants()) do
+        if d:IsA("BasePart") then
+            d.Anchored = true
+            d.CanCollide, d.CanTouch, d.CanQuery = false, false, false   -- nothing bumps, touches or finds it
+            d.CastShadow, d.Massless = false, true
+            if d.Transparency < 1 then
+                d.Transparency = math.max(d.Transparency, 0.5)
+                table.insert(parts, d)
+            end
+        elseif d:IsA("Decal") or d:IsA("Texture") then
+            d.Transparency = 1
+        elseif d:IsA("Script") or d:IsA("LocalScript") or d:IsA("Sound") or d:IsA("TouchTransmitter")
+            or d:IsA("ClickDetector") or d:IsA("ProximityPrompt") or d:IsA("Fire") or d:IsA("Smoke")
+            or d:IsA("ParticleEmitter") or d:IsA("Highlight") or d:IsA("BodyMover")
+            or d:IsA("LinearVelocity") or d:IsA("AngularVelocity") or d:IsA("AlignPosition")
+            or d:IsA("AlignOrientation") or d:IsA("VectorForce") or d:IsA("Torque") or d:IsA("LineForce") then
+            d:Destroy()          -- FLY's push came along in the copy, and things that act or make noise
+        end
+    end
+    local hum = clone:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function() hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end)
+        pcall(function() hum.EvaluateStateMachine = false end)
+        pcall(function() hum.PlatformStand = true end)
+    end
+    local hl = Instance.new("Highlight")
+    hl.FillColor, hl.OutlineColor = Air.CYAN, Color3.new(1, 1, 1)
+    hl.FillTransparency, hl.OutlineTransparency = 0.45, 0.35
+    hl.DepthMode = Enum.HighlightDepthMode.Occluded
+    hl.Parent = clone
+
+    clone.Name = "FNFAirAfterimage"
+    clone.Parent = Workspace
+    F.own(clone)
+    -- FALL and the FE dash look for solid ground: this must never count
+    Ghost.live[clone] = true
+    Ghost.liveGen = Ghost.liveGen + 1
+    -- a Humanoid can switch its body back to solid by itself; keep it off
+    local keepOff = F.own(RunService.Stepped:Connect(function()
+        for _, p in ipairs(parts) do
+            if p.CanCollide then p.CanCollide = false end
+        end
+    end))
+    local info = TweenInfo.new(Air.FX.life, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    for _, p in ipairs(parts) do TweenService:Create(p, info, { Transparency = 1 }):Play() end
+    TweenService:Create(hl, info, { FillTransparency = 1, OutlineTransparency = 1 }):Play()
+    task.delay(Air.FX.life + 0.05, function()
+        pcall(function() keepOff:Disconnect() end)
+        Ghost.live[clone] = nil
+        Ghost.liveGen = Ghost.liveGen + 1
+        pcall(function() clone:Destroy() end)
+    end)
+    return clone
+end
+
+-- the overlay for the speed lines and the flash, made the first time
+function Air.fxGui()
+    local fx = Air.fx
+    if fx and fx.gui.Parent then return fx end
+    fx = { lines = {} }
+    local sg = F.own(Instance.new("ScreenGui"))
+    sg.Name = "FNFAirDash"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = F.silZ(50)        -- under the arrows
+    sg.Parent = PlayerGui
+    fx.gui = sg
+    for i = 1, Air.FX.lines do
+        local f = Instance.new("Frame")
+        f.Name = "Line"
+        f.AnchorPoint = Vector2.new(0.5, 0.5)
+        f.BorderSizePixel = 0
+        f.BackgroundColor3 = Color3.new(1, 1, 1)
+        f.BackgroundTransparency = 1
+        f.Parent = sg
+        fx.lines[i] = f
+    end
+    local fl = Instance.new("Frame")
+    fl.Name = "Flash"
+    fl.Size = UDim2.new(1, 0, 1, 0)
+    fl.BorderSizePixel = 0
+    fl.BackgroundColor3 = Color3.new(1, 1, 1)
+    fl.BackgroundTransparency = 1
+    fl.Parent = sg
+    fx.flash = fl
+    Air.fx = fx
+    return fx
+end
+
+-- thin streaks round the edge of your screen, each pointing at the middle,
+-- rushing in a little as they fade
+function Air.speedLines()
+    local fx = Air.fxGui()
+    local cam = Workspace.CurrentCamera
+    local vs = cam and cam.ViewportSize
+    local w = (vs and vs.X > 0) and vs.X or 1280
+    local h = (vs and vs.Y > 0) and vs.Y or 720
+    local n = #fx.lines
+    local info = TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    for i, f in ipairs(fx.lines) do
+        local a = (i - 1 + math.random() * 0.8) / n * 2 * math.pi    -- spread round, a bit uneven
+        local c, s = math.cos(a), math.sin(a)
+        -- how far the screen's edge is that way
+        local edge = math.min(w / 2 / math.max(math.abs(c), 1e-3), h / 2 / math.max(math.abs(s), 1e-3))
+        local r = edge * (0.62 + 0.25 * math.random())
+        local len = edge * (0.16 + 0.14 * math.random())
+        f.Rotation = math.deg(a)
+        f.Size = UDim2.new(0, len, 0, (math.random() < 0.3) and 3 or 2)
+        f.Position = UDim2.new(0.5, c * r, 0.5, s * r)
+        f.BackgroundTransparency = 0.2 + 0.3 * math.random()
+        TweenService:Create(f, info, {
+            Position = UDim2.new(0.5, c * r * 0.8, 0.5, s * r * 0.8),
+            BackgroundTransparency = 1,
+        }):Play()
+    end
+end
+
+-- a soft white flash when you reach them: never more than about three
+-- a second, however fast you pose
+function Air.screenFlash(now)
+    if not Air.flashes then return end
+    now = now or os.clock()
+    if now - Air.flashT < Air.FX.flashGap then return end
+    Air.flashT = now
+    local ok, fx = pcall(Air.fxGui)
+    if not ok then return end
+    fx.flash.BackgroundTransparency = 0.8
+    TweenService:Create(fx.flash, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+        { BackgroundTransparency = 1 }):Play()
+end
+
+-- A quick widen of your view, eased back. The FNF camera adds
+-- Air.fovNow() itself; the game's own camera gets a tween out and back.
+function Air.fovKick(amt, now)
+    now = now or os.clock()
+    Air.fovT0, Air.fovAmt = now, amt
+    if FNFCamera.enabled then return end
+    local cam = Workspace.CurrentCamera
+    if not (cam and cam.FieldOfView) then return end
+    if now >= Air.fovUntil or not Air.fovBase then Air.fovBase = cam.FieldOfView end
+    local base = Air.fovBase
+    Air.fovUntil = now + 0.45
+    TweenService:Create(cam, TweenInfo.new(0.06, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+        { FieldOfView = math.clamp(base + amt, 1, 120) }):Play()
+    local t0 = Air.fovT0
+    task.delay(0.06, function()
+        if Air.fovT0 ~= t0 then return end          -- another dash took over
+        TweenService:Create(cam, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+            { FieldOfView = base }):Play()
+    end)
+end
+
+-- how much wider a dash makes the FNF camera's view right now:
+-- out in 0.06 s, eased back by 0.4 s
+function Air.fovNow(now)
+    local t = (now or os.clock()) - Air.fovT0
+    if t < 0 or t >= 0.4 then return 0 end
+    if t < 0.06 then return Air.fovAmt * (t / 0.06) end
+    local k = 1 - (t - 0.06) / 0.34
+    return Air.fovAmt * k * k
+end
+
 -- what's going on, for the tab
 function Air.say(msg)
     Air.msg = msg or ""
@@ -5900,14 +6126,16 @@ function Air.theyHit(at)
 end
 
 -- ---------- your poses ----------
--- Only the first pose of each charge counts: too early is a miss too,
--- so mashing doesn't work.
+-- A pose while you're out at fighting distance, or bouncing back to it,
+-- dashes you at them. Poses mid-dash, mid-hit, in a clash or while you're
+-- knocked back don't start another, so mashing doesn't speed it up.
 function Air.onPress(dir)
-    if not Air.on then return end
-    local ph = Air.phase
-    if (ph == "CHARGE" or ph == "IMPACT") and not Air.press then
-        Air.press = { t = os.clock(), dir = dir }
-    end
+    if not Air.on or Air.phase ~= "SPACE" then return end
+    local now = os.clock()
+    Air.press, Air.arrive = { t = now, dir = dir }, nil
+    Air.backing = false
+    Air.setPhase("DASH", now)
+    Air.dashStart(now)
 end
 
 -- ---------- start / stop ----------
@@ -5944,7 +6172,7 @@ function Air.start()
         Fly.home = Fly.home + Fly.retOff
         Fly.retOff = Fly.ZERO
     end
-    Air.stats = { onTime = 0, missed = 0, clashes = 0 }
+    Air.stats = { hits = 0, missed = 0, clashes = 0 }
     Air.last = ""
     Air.lagT = 0
     Air.bindFoe()
@@ -5984,8 +6212,8 @@ end
 
 -- ---------- every frame, from Fly.step ----------
 -- How far your spot moves this frame (Fly.step caps everything at 40).
--- Only your own moves: you back off after your own charge, on your own
--- clock, and never move away because of anything they do.
+-- Only your own moves: you dash on your own poses, bounce back after
+-- your own hit, and never move away because of anything they do.
 function Air.step(dt, now)
     if not (Air.foe and Air.foe.Parent) then
         Air.stop("your opponent left")
@@ -6008,43 +6236,42 @@ function Air.step(dt, now)
         return -math.min(speed * dt, math.max(0, d - to))
     end
 
-    if ph == "SPACE" and t >= Air.gap then
-        Air.setPhase("CHARGE", now)
-        Air.press, Air.arrive = nil, nil
-        ph, t = "CHARGE", 0
-    end
-    if ph == "CHARGE" and (d <= Air.contact + 0.05 or t > Air.fightDist / Air.chargeSpeed + 1) then
-        Air.arrive = now                   -- the moment to hit a pose
-        Air.setPhase("IMPACT", now)
-        ph, t = "IMPACT", 0
-        Air.flash(fr.Position + away * (Air.contact * 0.5), Air.CYAN, 2)
+    local mid = fr.Position + away * (Air.contact * 0.5)
+    if ph == "DASH" then
+        Air.trail(now)                     -- afterimages behind you (only you see)
+        -- within a quarter stud counts (the hold after closes the rest):
+        -- cruising sideways round them drifts you out a little each frame,
+        -- and the last tiny steps in would never quite get there
+        if d <= Air.contact + 0.25 then
+            -- you reached them: your hit lands now
+            Air.arrive = now
+            Air.setPhase("IMPACT", now)
+            Air.flash(mid, Color3.new(1, 1, 1), 3)
+            Air.screenFlash(now)
+            Air.kick(Air.press and Air.press.dir)
+        elseif t > Air.fightDist / Air.chargeSpeed + 1 then
+            Air.miss(now, away, mid, "couldn't reach them")
+        end
+        ph, t = Air.phase, now - Air.phaseT
     end
     if ph == "IMPACT" then
-        local p = Air.press
-        local onTime = p and math.abs(p.t - Air.arrive) <= Air.window
-        local mid = fr.Position + away * (Air.contact * 0.5)
-        if p and not onTime then
-            Air.miss(now, away, mid, (p.t < Air.arrive) and "too early" or "too late")
-        elseif not p and now > Air.arrive + Air.window then
-            Air.miss(now, away, mid, "no pose")
-        elseif onTime and Air.theyHit(Air.arrive) then
+        if Air.theyHit(Air.arrive) then
             Air.clash(now, mid)
-        elseif onTime and now >= math.max(p.t, Air.arrive) + Air.lag() then
-            -- their pose would have reached you by now: your hit lands
-            Air.stats.onTime = Air.stats.onTime + 1
-            local early = Air.arrive - p.t
-            Air.last = (math.abs(early) < 0.02) and "on time: perfect"
-                or string.format("on time: %.2f s %s", math.abs(early), (early > 0) and "early" or "late")
-            Air.flash(mid, Color3.new(1, 1, 1), 3)
-            Air.kick(p.dir)
+        elseif now >= Air.arrive + Air.lag() then
+            -- their pose would have reached you by now: no clash, so you
+            -- bounce off them back out to fighting distance
+            local p = Air.press
+            Air.stats.hits = Air.stats.hits + 1
+            Air.last = "hit" .. ((p and p.dir) and (": " .. p.dir) or "")
             Air.setPhase("SPACE", now)
             Air.backing = true
+            Air.tiltKick = math.min(Air.tiltKick + 0.35, 0.9)     -- thrown back a little by the bounce
             Air.say("fighting " .. Air.foe.DisplayName)
         end
         ph, t = Air.phase, now - Air.phaseT
     end
 
-    if ph == "CHARGE" or ph == "IMPACT" then
+    if ph == "DASH" or ph == "IMPACT" then
         radial = closeIn(Air.contact, Air.chargeSpeed)
     elseif ph == "CLASH" then
         radial = closeIn(Air.contact, Air.chargeSpeed)
@@ -6064,7 +6291,7 @@ function Air.step(dt, now)
         end
     elseif ph == "SPACE" then
         if Air.backing then
-            -- out (or in) to fighting distance after your own charge
+            -- out (or in) to fighting distance after your own hit
             radial = math.clamp(Air.fightDist - d, -Air.backSpeed * dt, Air.backSpeed * dt)
             if math.abs(Air.fightDist - d) < 0.2 then Air.backing = false end
         elseif d > Air.fightDist + 2 then
@@ -6084,9 +6311,9 @@ function Air.step(dt, now)
         move = move + h * (Air.cruiseSpeed * dt)
     end
 
-    -- leaning: forward into a charge, thrown back by a knock
+    -- leaning: forward into a dash, thrown back by a bounce or a knock
     Air.tiltKick = Air.tiltKick * math.exp(-5 * dt)
-    local lean = ((Air.phase == "CHARGE") and -0.3 or 0) + Air.tiltKick
+    local lean = ((Air.phase == "DASH") and -0.35 or 0) + Air.tiltKick
     Air.tilt = Air.tilt + (lean - Air.tilt) * (1 - math.exp(-10 * dt))
     return move
 end
@@ -20233,8 +20460,8 @@ function F.buildAirSection(pg, y)
         l.Font = Enum.Font.GothamBold
         y = y + 22
     end
-    note("A fight in the air with who you fly with (FLY WITH, else your FNF opponent). Nobody takes damage. You charge at them again and again: hit a pose right as you reach them and your hit lands. Miss it and you're knocked back. If they hit a pose at that same moment too, it's a CLASH and you vibrate in the air. AUTO CRUISE carries the fight across the sky. Nothing pops up on your screen: it's all shown here.", 78)
-    note("EVERYONE SEES your charges, knockbacks, vibrating and cruising (40 studs a second at most, all of it together). ONLY YOU SEE the flashes and camera kicks. They charge, vibrate and cruise too only if they run this.", 44)
+    note("A fight in the air with who you fly with (FLY WITH, else your FNF opponent). Nobody takes damage. Each pose dashes you at them: reach them and your hit lands, and you bounce back out. A dash that can't reach them knocks you back. If they hit a pose the moment you reach them, it's a CLASH and you vibrate in the air. AUTO CRUISE carries the fight across the sky. Nothing pops up on your screen: it's all shown here.", 78)
+    note("EVERYONE SEES your dashes, bounces, knockbacks, vibrating and cruising (40 studs a second at most, all of it together). ONLY YOU SEE the afterimages, speed lines, view widen, flashes and camera kicks. They dash, vibrate and cruise too only if they run this.", 56)
 
     local fightBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,388,0,32), C(35,35,55), nil, 11)
     fightBtn.MouseButton1Click:Connect(function() Air.toggle() end)
@@ -20249,23 +20476,22 @@ function F.buildAirSection(pg, y)
     y = y + 6
 
     local PHASE = {
-        SPACE  = "backing off",
-        CHARGE = "CHARGING: hit a pose as you reach them",
-        IMPACT = "reached them",
+        DASH   = "DASHING at them",
+        IMPACT = "HIT: reached them",
         KNOCK  = "KNOCKED BACK",
         CLASH  = "CLASH: vibrating",
     }
     local function paintStatus()
         local s = Air.stats
-        local counts = string.format("on time %d  ·  missed %d  ·  clashes %d", s.onTime, s.missed, s.clashes)
+        local counts = string.format("hits %d  ·  missed %d  ·  clashes %d", s.hits, s.missed, s.clashes)
         if Air.last ~= "" then counts = counts .. "  |  last: " .. Air.last end
         if Air.on then
             local ph = PHASE[Air.phase] or Air.phase
             if Air.phase == "SPACE" then
-                ph = string.format("backing off: next charge in %.1f s", math.max(0, Air.gap - (os.clock() - Air.phaseT)))
+                ph = Air.backing and "bouncing back: a pose dashes you in again" or "ready: hit a pose to dash at them"
             end
             lines[1].Text = (Air.foe and Air.foe.DisplayName or "") .. "  |  " .. ph
-            lines[1].TextColor3 = (Air.phase == "CHARGE" or Air.phase == "IMPACT") and C(80,200,255)
+            lines[1].TextColor3 = (Air.phase == "DASH" or Air.phase == "IMPACT") and C(80,200,255)
                 or (Air.phase == "KNOCK" and C(255,70,70)) or (Air.phase == "CLASH" and C(255,220,80)) or ORANGE
             local fr, me = Air.foeRoot(), Fly.root
             local d = (fr and me and me.Parent) and (fr.Position - me.Position).Magnitude or 0
@@ -20282,7 +20508,7 @@ function F.buildAirSection(pg, y)
             lines[1].TextColor3 = GREY
             lines[2].Text = Air.msg
             lines[2].TextColor3 = (Air.msg:sub(1, 4) == "pick" or Air.msg:sub(1, 5) == "could") and C(255,160,40) or GREY
-            lines[3].Text = (s.onTime + s.missed + s.clashes > 0) and ("last fight: " .. counts) or ""
+            lines[3].Text = (s.hits + s.missed + s.clashes > 0) and ("last fight: " .. counts) or ""
             lines[3].TextColor3 = GREY
         end
     end
@@ -20327,15 +20553,14 @@ function F.buildAirSection(pg, y)
     note("Two of you cruising go the same way at the same speed if you set the same CRUISE SPEED and TURN. If they don't run this, you cruise around them.", 30)
 
     head("SPEEDS", C(255,80,180))
-    slider("chargeSpeed", "CHARGE SPEED (studs/s)", "%.0f")
-    slider("backSpeed",   "BACK-OFF SPEED (studs/s)", "%.0f")
+    slider("chargeSpeed", "DASH SPEED (studs/s)", "%.0f")
+    slider("backSpeed",   "BOUNCE-BACK SPEED (studs/s)", "%.0f")
     slider("knockSpeed",  "KNOCKBACK SPEED (studs/s)", "%.0f")
 
     head("THE FIGHT", ORANGE)
     slider("fightDist", "FIGHTING DISTANCE (studs apart)", "%.0f")
-    slider("knock",     "KNOCKBACK WHEN YOU MISS (studs)", "%.1f")
-    slider("gap",       "TIME BETWEEN CHARGES (s)", "%.1f")
-    slider("window",    "TIMING WINDOW, EARLY OR LATE (s)", "%.2f")
+    slider("knock",     "KNOCKBACK WHEN A DASH MISSES (studs)", "%.1f")
+    slider("window",    "CLASH WINDOW (s)", "%.2f")
     slider("clashTime", "CLASH TIME (s)", "%.1f")
     slider("shake",     "CLASH VIBRATION", "%.0f%%")
     local tryBtn = F.makeBtn(pg, "TRY THE SHAKE (while you fly)", UDim2.new(0,8,0,y), UDim2.new(0,388,0,26), C(35,35,55), nil, 9)
@@ -20343,6 +20568,8 @@ function F.buildAirSection(pg, y)
     y = y + 30
     toggle(8, 190, "flashes", "FLASHES: ON", "FLASHES: OFF")
     toggle(206, 190, "camKick", "CAMERA KICK: ON", "CAMERA KICK: OFF")
+    y = y + 30
+    toggle(8, 388, "dashFx", "DASH EFFECTS: ON (afterimages, speed lines, view widen)", "DASH EFFECTS: OFF")
     y = y + 30
 
     F.makeLabel(pg, "GETTING HIT", UDim2.new(0,8,0,y), UDim2.new(0,124,0,14), C(160,160,160), Enum.TextXAlignment.Left, 9)
@@ -20357,7 +20584,7 @@ function F.buildAirSection(pg, y)
     hl.TextWrapped = true
     hl.TextYAlignment = Enum.TextYAlignment.Top
     y = y + 60
-    note("Only your first pose of each charge counts, so pressing early is a miss too. Your poses don't move you while you fight. It reads their poses from the animations their character plays, and allows for both your pings.", 44)
+    note("A pose dashes you in while you're out at FIGHTING DISTANCE or bouncing back to it. Poses mid-dash, mid-hit, in a clash or while knocked back don't start another, so mashing doesn't speed it up. Your poses don't move you any other way while you fight. It reads their poses from the animations their character plays, and allows for both your pings.", 56)
 
     Air.refreshUI = function()
         if not fightBtn.Parent then return end
