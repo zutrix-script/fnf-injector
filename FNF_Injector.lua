@@ -33,6 +33,21 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.12.1
+      * RIDE: SIT (the new default): locking on sits you down right where
+        you are, no seat needed. Walk or jump and you get up for it, then
+        sit back down. Your poses still play while you sit. The button
+        goes SIT, STAND, SEAT; SEAT is v7.12.0's, where you go over to a
+        real seat on the object. SIT LOWER / HIGHER fits it to your
+        avatar.
+      * Fixed: letting go of something fast left you at the spot you'd
+        been sent ahead to, in front of where you were. You stay put now.
+      * Fixed: on your own screen you could be drawn a frame behind an
+        object the game moves late in the frame. You're placed again right
+        before it's drawn.
+      * LEAD: switching back to AUTO sets your I LOOK BEHIND / AHEAD nudge
+        back to 0.
+
     v7.12.0
       * RIDE LOCK: other players no longer see you trailing behind what
         you ride.
@@ -498,7 +513,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.12.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.12.1"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -679,7 +694,8 @@ local Ride = {
 
     -- v4: what other players see (see RIDE v4)
     guess     = "AUTO",    -- AUTO, ROUTE, CURVE or LINE: how the object's next moves are guessed
-    seatFirst = true,      -- if it has a free passenger seat, sit in it: exact for everyone
+    rideAs    = "SIT",     -- SIT: sit down right where you are; STAND; SEAT: go to a real seat on it
+    sitLow    = 0,         -- studs lower (or higher) than worked out for your avatar
     autoLead  = true,      -- work the lead out from your ping; off = the two sliders decide
     trimMs    = 0,         -- your own nudge on top of AUTO (I LOOK BEHIND / AHEAD)
     interpMs  = 100,       -- how late other characters are drawn on top of ping (Roblox varies it)
@@ -696,6 +712,7 @@ local Ride = {
     seat = nil, seatTry = nil, seatUntil = 0,
     seatReach = 30, seatGlide = 30,          -- studs away a seat can be, studs/s you go there
     seatT0 = 0, seatWatch = nil, seatFrom = nil, seatUpT = -10, seatNote = "",
+    lockRoot = nil, shownCF = nil, lateGap = 0, sitY = 0, sitting = false, sitSetT = -10, walkT = -10,   -- sitting where you are
     glideTo = nil, glideSeat = nil,          -- going to a seat (or back), in the object's space
     moveCF = nil, sinceMove = 0, moveGap = 1/60, lastGap = 1/60, frameDt = 1/60,
     stepVel = Vector3.new(0, 0, 0), stepAng = Vector3.new(0, 0, 0),
@@ -3788,7 +3805,7 @@ function Save.collect()
                  gLean = Ride.gLean, maxSpeedAt = Ride.maxSpeedAt, minSpeed = Ride.minSpeed,
                  shakeScale = Ride.shakeScale, windScale = Ride.windScale,
                  leanScale = Ride.leanScale,
-                 guess = Ride.guess, seatFirst = Ride.seatFirst, walls = Ride.walls,
+                 guess = Ride.guess, rideAs = Ride.rideAs, sitLow = Ride.sitLow, walls = Ride.walls,
                  autoLead = Ride.autoLead, trimMs = Ride.trimMs,
                  noCollide = Ride.noCollide, showView = Ride.showView, routeSecs = Ride.routeSecs },
 
@@ -4222,9 +4239,6 @@ function Save.apply(d, silentUi)
         Ride.pingSource = "MINE"
         if (Ride.extraMs or 0) < 50 then Ride.extraMs = 50 end
     end
-    -- sitting is the one way to be on it exactly for everyone, so saves from
-    -- before defaults v4 get it turned on once
-    if (tonumber(d.defaultsVersion) or 1) < 4 then Ride.seatFirst = true end
 
     -- saves from before defaults v2 had these switched on without you asking
     if (tonumber(d.defaultsVersion) or 1) < 2 then
@@ -4387,8 +4401,9 @@ end
 --  with speed. Walking and jumping both happen in object space too,
 --  which is why a jump lands you back on the same spot even at speed.
 --
---  A free seat comes first (see SEATS): the game welds you on, so there's
---  nothing to lag. Without one:
+--  RIDE: SIT sits you down where you are (see SITTING), SEAT goes over to a
+--  real seat on it (see SEATS), STAND stays on your feet. SIT and STAND are
+--  locked on the same way:
 --
 --  Other players see you about one round trip late, while the object
 --  keeps moving on their screens. So the pose that's SENT is your spot
@@ -4518,16 +4533,19 @@ function Ride.loadAnims(hum)
         walk = load("walk", "WalkAnim"),
         jump = load("jump", "JumpAnim"),
         fall = load("fall", "FallAnim"),
+        sit  = load("sit", "SitAnim"),
     }
 end
 
--- Idle when standing on it, walk when moving, jump then fall in the air.
+-- Idle when standing on it, walk when moving, jump then fall in the air, and
+-- the sitting one when you're sat down.
 function Ride.updateAnim(hum, moving)
     local tracks = Ride.tracks
     if not tracks then return end
     local want = "idle"
     if not Ride.grounded then want = (Ride.vy > 0) and "jump" or "fall"
-    elseif moving then want = "walk" end
+    elseif moving then want = "walk"
+    elseif Ride.sitting then want = "sit" end
     if not tracks[want] then want = "idle" end
     local t = tracks[want]
     if not t then return end
@@ -4619,7 +4637,7 @@ end
 
 -- Where you stand on the object, in its own space.
 function Ride.offsetCF()
-    return CFrame.new(Ride.localPos + Vector3.new(0, Ride.yOff, 0)) * CFrame.Angles(0, Ride.yaw, 0)
+    return CFrame.new(Ride.localPos + Vector3.new(0, Ride.yOff - Ride.sitY, 0)) * CFrame.Angles(0, Ride.yaw, 0)
 end
 
 -- ------------------------------------------------------------
@@ -4851,7 +4869,39 @@ function Ride.collideEnd()
 end
 
 -- ------------------------------------------------------------
---  SEATS
+--  SITTING where you are, no seat: the humanoid's own sitting state, like
+--  the game's /sit commands. Everyone sees it, and it keeps the humanoid
+--  from trying to stand, balance or fall while the object moves under you.
+--  You're still held on by the lock, so you're sent ahead just the same.
+--  Walking and jumping get you up, and you sit back down after.
+-- ------------------------------------------------------------
+-- How far down sitting puts you: from standing height to sitting height.
+function Ride.sitDrop(hum, root)
+    local half = root.Size.Y / 2
+    local legs = (hum.RigType == Enum.HumanoidRigType.R15) and hum.HipHeight or (2 * half + hum.HipHeight)
+    return math.clamp(legs + half - 1.5 * half + Ride.sitLow, -2, 8)
+end
+
+function Ride.sitStep(now, hum, root, moving, dt)
+    if moving then Ride.walkT = now end
+    local sit = Ride.rideAs == "SIT" and Ride.grounded and not moving
+        and not (Ride.glideSeat or Ride.glideTo) and now - Ride.walkT > 0.2
+    local was = Ride.sitting
+    Ride.sitting = sit
+    -- a game can refuse the state, so don't fight it every frame: the pose and
+    -- the height are ours either way
+    if (sit or was) and hum.Sit ~= sit and (sit ~= was or now - Ride.sitSetT > 0.5) then
+        Ride.sitSetT = now
+        pcall(function() hum.Sit = sit end)
+        if not sit then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end) end
+    end
+    local want = sit and Ride.sitDrop(hum, root) or 0
+    local reach = 12 * dt
+    Ride.sitY = Ride.sitY + math.clamp(want - Ride.sitY, -reach, reach)
+end
+
+-- ------------------------------------------------------------
+--  SEATS (RIDE: SEAT)
 --  If the object has a free seat, sitting in it is the one way to be on it
 --  EXACTLY for everyone: the game welds you to it on its side, so you move
 --  as part of the object on every screen, with no guessing. It's that weld
@@ -4914,6 +4964,19 @@ function Ride.findSeat(part)
         end
     end
     return best, maybe
+end
+
+-- Look for a seat on the object and start going to it.
+function Ride.seatSearch(part)
+    Ride.seatNote = ""
+    local seat, maybe = Ride.findSeat(part)
+    if seat and Ride.seatGo(seat) then return end
+    if #maybe > 0 then
+        Ride.seatWatch = { list = maybe, from = part.Position }
+        Ride.seatNote = "a seat nearby: sits you down once it's seen moving with the object"
+    elseif not seat then
+        Ride.seatNote = "no free seat on it"
+    end
 end
 
 -- Start going to a seat. False if something's in the way.
@@ -5176,6 +5239,24 @@ function Ride.apply(forReplication)
     return cf, off
 end
 
+-- The last thing before the frame is drawn. If the game moved the object
+-- after you were placed on it (its own script runs later in the frame),
+-- you'd be drawn a frame behind it on your own screen; this puts you back on.
+function Ride.late()
+    local part = Ride.part
+    if not Ride.enabled or not part or not part.Parent or part.CFrame == Ride.shownCF then return end
+    Ride.shownCF = part.CFrame
+    Ride.apply(false)
+end
+
+-- How far the object still moves between that and the next physics step.
+function Ride.lateCheck()
+    local part = Ride.part
+    if not part or not part.Parent or not Ride.shownCF then return end
+    local gap = (part.CFrame.Position - Ride.shownCF.Position).Magnitude
+    if gap < 50 then Ride.lateGap = Ride.lateGap + (gap - Ride.lateGap) * 0.05 end
+end
+
 function Ride.afterPhysics()
     local cf, off = Ride.apply(true)
     if cf and Ride.showView then Ride.logSent(cf, off) end
@@ -5341,10 +5422,12 @@ function Ride.step(dt)
                 math.clamp(Ride.localPos.Z, -mz, mz))
         end
 
-        -- ---- animation: idle on it, walk when moving, jump / fall in the air ----
+        -- ---- animation: sitting or idle on it, walk when moving, jump / fall in the air ----
+        Ride.sitStep(now, hum, root, moving, dt)
         Ride.updateAnim(hum, moving)
         Ride.apply(false)
     end
+    Ride.shownCF = pcf
 
     -- ---- effects ----
     local accel = (vel - Ride.lastVel) / dt
@@ -5411,6 +5494,8 @@ function Ride.lock()
     local look = rel.LookVector
     Ride.yaw = math.atan2(-look.X, -look.Z)
     Ride.yOff, Ride.vy, Ride.grounded = 0, 0, true
+    Ride.sitY, Ride.sitting, Ride.walkT, Ride.sitSetT = 0, false, -10, -10
+    Ride.lockRoot = root
     Ride.lastPos, Ride.lastVel = part.Position, Vector3.new(0, 0, 0)
     Ride.speed, Ride.smooth, Ride.lateralG = 0, 0, 0
 
@@ -5456,21 +5541,10 @@ function Ride.lock()
     Ride.loadAnims(hum)
     Ride.collideBegin()
 
-    -- a free seat beats every guess (see SEATS)
     Ride.seat, Ride.seatTry, Ride.seatWatch = nil, nil, nil
     Ride.glideSeat, Ride.glideTo, Ride.seatFrom = nil, nil, nil
     Ride.seatNote = ""
-    if Ride.seatFirst then
-        local seat, maybe = Ride.findSeat(part)
-        if not (seat and Ride.seatGo(seat)) then
-            if #maybe > 0 then
-                Ride.seatWatch = { list = maybe, from = part.Position }
-                Ride.seatNote = "a seat nearby: sits you down once it's seen moving with the object"
-            elseif not seat then
-                Ride.seatNote = "no free seat on it"
-            end
-        end
-    end
+    if Ride.rideAs == "SEAT" then Ride.seatSearch(part) end
 
     if Ride.jumpConn then Ride.jumpConn:Disconnect() end
     Ride.jumpConn = F.own(UserInputService.JumpRequest:Connect(function()
@@ -5489,9 +5563,13 @@ function Ride.lock()
     pcall(function() RunService:UnbindFromRenderStep(Ride.bindName) end)
     RunService:BindToRenderStep(Ride.bindName, Enum.RenderPriority.Camera.Value - 1,
         function(dt) Ride.step(dt) end)
+    pcall(function() RunService:UnbindFromRenderStep(Ride.bindName .. "Late") end)
+    RunService:BindToRenderStep(Ride.bindName .. "Late", Enum.RenderPriority.Last.Value, Ride.late)
+    Ride.shownCF, Ride.lateGap = nil, 0
     -- right before physics: the sent pose, so physics starts from it
     if Ride.stepConn then Ride.stepConn:Disconnect() end
     Ride.stepConn = F.own(RunService.Stepped:Connect(function()
+        Ride.lateCheck()
         Ride.collideStep()
         Ride.apply(true)
     end))
@@ -5507,8 +5585,15 @@ end
 
 function Ride.unlock(reason)
     if not Ride.enabled then return end
+    -- the last pose written was the one sent ahead; let go from where you are
+    -- on your own screen, on your feet
+    Ride.sitY = 0
+    if character and character:FindFirstChild("HumanoidRootPart") == Ride.lockRoot then    -- not a fresh respawn
+        pcall(Ride.apply, false)
+    end
     Ride.enabled = false
     pcall(function() RunService:UnbindFromRenderStep(Ride.bindName) end)
+    pcall(function() RunService:UnbindFromRenderStep(Ride.bindName .. "Late") end)
     if Ride.jumpConn then Ride.jumpConn:Disconnect(); Ride.jumpConn = nil end
     if Ride.stepConn then Ride.stepConn:Disconnect(); Ride.stepConn = nil end
     if Ride.postConn then Ride.postConn:Disconnect(); Ride.postConn = nil end
@@ -5521,6 +5606,11 @@ function Ride.unlock(reason)
         pcall(function() hum.Sit = false end)
         pcall(function() hum.Jump = true end)      -- gets you out of the seat
     end
+    if Ride.sitting and hum then
+        pcall(function() hum.Sit = false end)
+        pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+    end
+    Ride.sitting = false
     if wasSeated then Ride.seatUpT = os.clock() end
     Ride.seat, Ride.seatTry, Ride.seatWatch = nil, nil, nil
     Ride.glideSeat, Ride.glideTo = nil, nil
@@ -20264,7 +20354,7 @@ function F.buildRideExtras(pg, y)
     local title = F.makeLabel(pg, "RIDE — WHAT OTHER PLAYERS SEE", UDim2.new(0,8,0,y+6),
         UDim2.new(1,-16,0,20), Color3.fromRGB(120,220,255), Enum.TextXAlignment.Left, 12)
     title.Font = Enum.Font.GothamBold
-    local help = F.makeLabel(pg, "SIT IF SEAT comes first: the game welds you into a free seat, so there's nothing to trail behind. With no seat, others see you a round trip late while the object keeps moving, so you're sent ahead to where it will be. LEAD: AUTO sets how far from your ping. Ask someone how you look and press I LOOK BEHIND or I LOOK AHEAD until you're on it. GUESS is how the object's next moves are worked out: ROUTE learns a route it repeats, CURVE follows bends and braking, LINE goes straight on, AUTO picks.",
+    local help = F.makeLabel(pg, "RIDE: SIT sits you down right where you are, STAND keeps you on your feet, SEAT goes over to a real seat on it. Others see you a round trip late while the object keeps moving, so you're sent ahead to where it will be. LEAD: AUTO sets how far from your ping. Ask someone how you look and press I LOOK BEHIND or I LOOK AHEAD until you're on it. GUESS is how the object's next moves are worked out: ROUTE learns a route it repeats, CURVE follows bends and braking, LINE goes straight on, AUTO picks.",
         UDim2.new(0,8,0,y+26), UDim2.new(1,-16,0,78), Color3.fromRGB(130,130,150), Enum.TextXAlignment.Left, 9)
     help.TextWrapped = true
     help.TextYAlignment = Enum.TextYAlignment.Top
@@ -20280,14 +20370,34 @@ function F.buildRideExtras(pg, y)
         if Ride.guess == "CURVE" or Ride.guess == "LINE" then Ride.matchLag = nil end
     end)
 
-    -- the guess button is slot 0; these fill slots 1-4, FORGET ROUTE is 5
+    local ways = { "SIT", "STAND", "SEAT" }
+    local says = { SIT = "You sit down right where you are", STAND = "You stay on your feet",
+        SEAT = "You go over to a free seat on it, if there is one" }
+    local asBtn = F.makeBtn(pg, "RIDE: " .. Ride.rideAs, UDim2.new(0, 8 + 132, 0, by),
+        UDim2.new(0,126,0,26), Color3.fromRGB(70,120,255), nil, 9)
+    asBtn.MouseButton1Click:Connect(function()
+        Ride.rideAs = ways[(table.find(ways, Ride.rideAs) or 0) % #ways + 1]
+        asBtn.Text = "RIDE: " .. Ride.rideAs
+        if not Ride.enabled then F.notify(says[Ride.rideAs], "info"); return end
+        if Ride.seat or Ride.seatTry then
+            F.notify(says[Ride.rideAs] .. ", from the next time you lock on", "info")
+            return
+        end
+        -- already on something: change over now
+        Ride.seatWatch, Ride.seatNote = nil, ""
+        if Ride.glideSeat then Ride.glideSeat, Ride.glideTo = nil, Ride.seatFrom end
+        if Ride.rideAs == "SEAT" then Ride.seatSearch(Ride.part) end
+        F.notify(says[Ride.rideAs], "info")
+    end)
+
+    -- GUESS is slot 0 and RIDE slot 1; these fill slots 2-4, FORGET ROUTE is 5
     local toggles = {
-        { key = "seatFirst", on = "SIT IF SEAT: ON", off = "SIT IF SEAT: OFF" },
         { key = "walls",     on = "WALLS: ON",       off = "WALLS: OFF" },
         { key = "noCollide", on = "NO COLLIDE: ON",  off = "NO COLLIDE: OFF" },
         { key = "showView",  on = "THEIR VIEW: ON",  off = "THEIR VIEW: OFF" },
     }
-    for slot, t in ipairs(toggles) do
+    for i, t in ipairs(toggles) do
+        local slot = i + 1
         local b = F.makeBtn(pg, Ride[t.key] and t.on or t.off,
             UDim2.new(0, 8 + (slot % 3) * 132, 0, by + math.floor(slot / 3) * 32),
             UDim2.new(0,126,0,26),
@@ -20321,6 +20431,7 @@ function F.buildRideExtras(pg, y)
     leadBtn.MouseButton1Click:Connect(function()
         Ride.autoLead = not Ride.autoLead
         Ride.pingMs, Ride.lastPingT = 0, 0
+        if Ride.autoLead then Ride.trimMs = 0 end          -- back on AUTO starts your nudge over
         paintLead()
         F.notify(Ride.autoLead and "AUTO: your ping sets how far ahead you're sent"
             or "MANUAL: PING LEAD STRENGTH and EXTRA LEAD set it", "info")
@@ -20346,6 +20457,17 @@ function F.buildRideExtras(pg, y)
         Ride.routeSecs = math.floor(v + 0.5)
         vlbl.Text = string.format("%.0f", Ride.routeSecs)
     end, { limit = { 5, 1200 } })
+
+    F.makeLabel(pg, "SIT LOWER / HIGHER (studs)", UDim2.new(0,8,0,sy+42), UDim2.new(0,300,0,18),
+        Color3.fromRGB(160,160,160), Enum.TextXAlignment.Left, 10)
+    local lowLbl = F.makeLabel(pg, string.format("%+.1f", 0 - Ride.sitLow),
+        UDim2.new(0,316,0,sy+42), UDim2.new(0,80,0,18), Color3.fromRGB(255,80,180), Enum.TextXAlignment.Right, 10)
+    F.regText(lowLbl)
+    F.makeSlider(pg, UDim2.new(0,8,0,sy+62), UDim2.new(1,-16,0,12), -2, 2, 0 - Ride.sitLow, function(v)
+        Ride.sitLow = 0 - v
+        lowLbl.Text = string.format("%+.1f", v)
+    end, { limit = true })
+    sy = sy + 42
 
     local status = F.makeLabel(pg, "", UDim2.new(0,8,0,sy+44), UDim2.new(1,-16,0,100),
         Color3.fromRGB(160,160,180), Enum.TextXAlignment.Left, 9)
@@ -20385,10 +20507,11 @@ function F.buildRideExtras(pg, y)
                 end
                 if Ride.kind ~= "YOU" and Ride.pingComp then
                     lines[#lines + 1] = Ride.autoLead
-                        and string.format("lead: AUTO, your ping + %d ms", Ride.interpMs + Ride.trimMs)
+                        and string.format("lead: AUTO, your ping + %d ms, your nudge %+d ms", Ride.interpMs, Ride.trimMs)
                         or "lead: MANUAL, from the two sliders"
                 end
-                if Ride.seatFirst and Ride.seatNote ~= "" then lines[#lines + 1] = "seat: " .. Ride.seatNote end
+                lines[#lines + 1] = string.format("your own screen: the object moves %.1f studs after you're placed on it", Ride.lateGap)
+                if Ride.rideAs == "SEAT" and Ride.seatNote ~= "" then lines[#lines + 1] = "seat: " .. Ride.seatNote end
                 status.Text = table.concat(lines, "\n")
                 status.TextColor3 = Color3.fromRGB(120,220,255)
             end
