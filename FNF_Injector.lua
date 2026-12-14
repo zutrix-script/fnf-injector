@@ -33,6 +33,33 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.14.0
+      * AERIAL FIGHT goes SUPREME (FLY tab). On your screen the two of you
+        fight at full speed with no limit: spiralling round each other,
+        flying past, clashing on the beat and bursting apart again, with
+        white trails, afterimages, shock rings, sparks and spins, and a
+        camera that keeps both of you in view. Your notes and theirs set
+        off clashes, fast notes speed it up, held notes turn into long
+        sweeps. ONLY YOU SEE THAT: it's drawn over your real fight.
+      * EVERYONE SEES your own character move more too, still 40 studs a
+        second at most: AUTO LOOP dashes you in on every beat, SPIRAL
+        circles them up, down and around, SPIN keeps you turning.
+      * QUALITY goes HIGH, MED, LOW, and drops by itself if your frame
+        rate can't keep up. Every part has its own switch.
+      * Fixed: a CLASH's shake could take you to about 42 studs a second
+        for a frame. Never past 40 now.
+
+    v7.13.0
+      * RIDE LOCK uses Roblox's own moving-platform system. On an object
+        that moves by physics, Roblox sends other players your spot ON the
+        object instead of your spot in the world, so there's no lag to make
+        up for. It only does that while you're standing on it normally, so
+        there you're no longer sent ahead, and RIDE: SIT is the sitting
+        pose without the sitting state.
+      * LEAD: AUTO picks for you: nothing on objects that move by physics,
+        your ping on objects moved by a script (Roblox's system doesn't
+        cover those). LEAD: NONE and LEAD: PING choose it yourself.
+
     v7.12.1
       * RIDE: SIT (the new default): locking on sits you down right where
         you are, no seat needed. Walk or jump and you get up for it, then
@@ -513,7 +540,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.12.1"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.14.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -696,7 +723,7 @@ local Ride = {
     guess     = "AUTO",    -- AUTO, ROUTE, CURVE or LINE: how the object's next moves are guessed
     rideAs    = "SIT",     -- SIT: sit down right where you are; STAND; SEAT: go to a real seat on it
     sitLow    = 0,         -- studs lower (or higher) than worked out for your avatar
-    autoLead  = true,      -- work the lead out from your ping; off = the two sliders decide
+    leadMode  = "AUTO",    -- AUTO picks NONE or PING; NONE, PING, or MANUAL (the two sliders)
     trimMs    = 0,         -- your own nudge on top of AUTO (I LOOK BEHIND / AHEAD)
     interpMs  = 100,       -- how late other characters are drawn on top of ping (Roblox varies it)
     walls     = true,      -- walking on it stops at its walls instead of going through
@@ -712,6 +739,7 @@ local Ride = {
     seat = nil, seatTry = nil, seatUntil = 0,
     seatReach = 30, seatGlide = 30,          -- studs away a seat can be, studs/s you go there
     seatT0 = 0, seatWatch = nil, seatFrom = nil, seatUpT = -10, seatNote = "",
+    native = false, nativeOff = false, floorT = 0,           -- Roblox's own moving platforms
     lockRoot = nil, shownCF = nil, lateGap = 0, sitY = 0, sitting = false, sitSetT = -10, walkT = -10,   -- sitting where you are
     glideTo = nil, glideSeat = nil,          -- going to a seat (or back), in the object's space
     moveCF = nil, sinceMove = 0, moveGap = 1/60, lastGap = 1/60, frameDt = 1/60,
@@ -783,7 +811,24 @@ local Air = {
     dashFx      = true,     -- DASH EFFECTS: afterimages, speed lines, view widen (only you see)
     hitAnim     = "",       -- "" = your character's own fall animation
 
+    -- your real moves (everyone sees)
+    loop        = true,     -- AUTO LOOP: dashes you in on every beat without a pose
+    spiral      = true,     -- SPIRAL: you circle them up, down and around
+    spiralSpeed = 28,       -- studs/s
+    spin        = true,     -- SPIN: full turns, over and over
+    spinSpeed   = 2.5,      -- turns a second (4 at most: any faster looks broken to others)
+    -- the SUPREME show (only you see it)
+    supreme     = true,
+    showMove    = true,     -- the two of you drawn flying at full speed
+    showTrails  = true, showGhosts = true, showRings = true, duelCam = true,
+    showSize    = 24,       -- studs apart they fly, at most
+    showRate    = 2,        -- clashes a beat
+    quality     = "HIGH",
+
     -- live
+    show = { on = false },
+    beat = 0, loopBeat = -1, auto = false, held = {}, spinSt = { ang = 0, rate = 0, axis = "Y" },
+    floorT = 0, floorNear = false,
     on = false, phase = "OFF", phaseT = 0, foe = nil, foeConn = nil, foeCharConn = nil, gen = 0,
     arrive = nil, press = nil, theirs = {}, backing = false, knockDir = nil, knockLeft = 0,
     tilt = 0, tiltKick = 0, jit = Vector3.new(0, 0, 0), shakeT0 = 0, shakeUntil = 0,
@@ -2017,7 +2062,7 @@ function CameraSystem:_update(dt)
             self.targetNudge = Vector3.new(0, 0, 0)
             self.targetTilt = 0
         end
-        cam.CFrame = self.currentCFrame
+        cam.CFrame = Air.show.over(self.currentCFrame)
         cam.FieldOfView = self.currentFOV
         if self.letterTop then self.letterTop.Size = UDim2.new(1, 0, 0, 0) end
         if self.letterBottom then self.letterBottom.Size = UDim2.new(1, 0, 0, 0) end
@@ -2328,7 +2373,7 @@ function CameraSystem:_update(dt)
         finalCF, finalFOV = Chaos.apply(finalCF, finalFOV, dt)
     end
     finalFOV = finalFOV + Air.fovNow()     -- AERIAL FIGHT: a dash widens your view
-    cam.CFrame = finalCF
+    cam.CFrame = Air.show.over(finalCF)    -- AERIAL FIGHT: the show's camera goes on top
     cam.FieldOfView = finalFOV
 
     if self.soloBlend <= 0.001 then
@@ -3806,7 +3851,7 @@ function Save.collect()
                  shakeScale = Ride.shakeScale, windScale = Ride.windScale,
                  leanScale = Ride.leanScale,
                  guess = Ride.guess, rideAs = Ride.rideAs, sitLow = Ride.sitLow, walls = Ride.walls,
-                 autoLead = Ride.autoLead, trimMs = Ride.trimMs,
+                 leadMode = Ride.leadMode, trimMs = Ride.trimMs,
                  noCollide = Ride.noCollide, showView = Ride.showView, routeSecs = Ride.routeSecs },
 
         fly = { key = Fly.key, speed = Fly.speed, lookFly = Fly.lookFly, poseMove = Fly.poseMove,
@@ -4240,6 +4285,11 @@ function Save.apply(d, silentUi)
         if (Ride.extraMs or 0) < 50 then Ride.extraMs = 50 end
     end
 
+    -- LEAD was an on/off before v7.13.0
+    if type(d.ride) == "table" and d.ride.leadMode == nil and d.ride.autoLead == false then
+        Ride.leadMode = "MANUAL"
+    end
+
     -- saves from before defaults v2 had these switched on without you asking
     if (tonumber(d.defaultsVersion) or 1) < 2 then
         FNFCamera.snapHits = false
@@ -4400,6 +4450,9 @@ end
 --  Nothing accumulates, so there's no drift and no error that grows
 --  with speed. Walking and jumping both happen in object space too,
 --  which is why a jump lands you back on the same spot even at speed.
+--
+--  Objects that move by physics: Roblox does it for you (see ROBLOX'S OWN
+--  MOVING PLATFORMS). The rest of this is for objects moved by a script.
 --
 --  RIDE: SIT sits you down where you are (see SITTING), SEAT goes over to a
 --  real seat on it (see SEATS), STAND stays on your feet. SIT and STAND are
@@ -4576,7 +4629,7 @@ function Ride.measurePing()
         if ok2 and type(p) == "number" and p > 0 then mine = p * 1000 end
     end
     if mine then Ride.minePing = Ride.minePing and (Ride.minePing * 0.7 + mine * 0.3) or mine end
-    if Ride.autoLead or Ride.pingSource ~= "AVERAGE" then return mine, 1, false end
+    if Ride.leadMode ~= "MANUAL" or Ride.pingSource ~= "AVERAGE" then return mine, 1, false end
 
     local sum, n, others = 0, 0, 0
     if mine then sum, n = mine, 1 end
@@ -4613,7 +4666,7 @@ end
 
 -- How far ahead you're sent, in seconds. MANUAL is the two sliders.
 function Ride.viewLag()
-    if Ride.autoLead then return Ride.trueLag() end
+    if Ride.leadMode ~= "MANUAL" then return Ride.trueLag() end
     return math.min((Ride.pingMs + Ride.extraMs) / 1000 * Ride.pingScale, Ride.maxLead)
 end
 
@@ -4869,10 +4922,32 @@ function Ride.collideEnd()
 end
 
 -- ------------------------------------------------------------
+--  ROBLOX'S OWN MOVING PLATFORMS
+--  Since 2018 a character standing on something that moves by physics is sent
+--  as a spot on that thing, not a spot in the world, so other players see it
+--  carried along exactly (devforum 183385). It goes by the humanoid's own
+--  floor check, in its running state, and not on small objects. Objects a
+--  script moves by CFrame aren't covered.
+--  Sending you ahead there would put you ahead ON the object, so there's no
+--  lead, and you're kept in the running state: sitting is only the pose.
+--  If the humanoid doesn't feel the floor, it can't be working, so AUTO goes
+--  back to your ping until you lock on again.
+-- ------------------------------------------------------------
+function Ride.nativeStep(now, part, hum)
+    if Ride.leadMode == "NONE" then Ride.native = true; return end
+    if Ride.leadMode ~= "AUTO" or Ride.kind ~= "PHYSICS" or Ride.nativeOff then Ride.native = false; return end
+    if math.max(part.Size.X, part.Size.Z) < 4 then Ride.native = false; return end
+    if hum.FloorMaterial ~= Enum.Material.Air or not Ride.grounded then Ride.floorT = now end
+    if now - Ride.floorT > 0.75 then Ride.nativeOff = true end
+    Ride.native = not Ride.nativeOff
+end
+
+-- ------------------------------------------------------------
 --  SITTING where you are, no seat: the humanoid's own sitting state, like
 --  the game's /sit commands. Everyone sees it, and it keeps the humanoid
 --  from trying to stand, balance or fall while the object moves under you.
---  You're still held on by the lock, so you're sent ahead just the same.
+--  Where Roblox carries you itself, only the animation and the height, since
+--  that needs the running state.
 --  Walking and jumping get you up, and you sit back down after.
 -- ------------------------------------------------------------
 -- How far down sitting puts you: from standing height to sitting height.
@@ -4890,10 +4965,11 @@ function Ride.sitStep(now, hum, root, moving, dt)
     Ride.sitting = sit
     -- a game can refuse the state, so don't fight it every frame: the pose and
     -- the height are ours either way
-    if (sit or was) and hum.Sit ~= sit and (sit ~= was or now - Ride.sitSetT > 0.5) then
+    local state = sit and not (Ride.native and Ride.tracks and Ride.tracks.sit)
+    if (sit or was) and hum.Sit ~= state and (sit ~= was or now - Ride.sitSetT > 0.5) then
         Ride.sitSetT = now
-        pcall(function() hum.Sit = sit end)
-        if not sit then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end) end
+        pcall(function() hum.Sit = state end)
+        if not state then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end) end
     end
     local want = sit and Ride.sitDrop(hum, root) or 0
     local reach = 12 * dt
@@ -5171,7 +5247,7 @@ function Ride.logSent(cf, off)
 end
 
 function Ride.viewStep(now, pcf, dt)
-    if not Ride.showView or Ride.seat or Ride.seatTry then
+    if not Ride.showView or Ride.seat or Ride.seatTry or Ride.native then
         if Ride.viewModel then Ride.dropView() end
         return
     end
@@ -5338,14 +5414,17 @@ function Ride.step(dt)
             Ride.pingMs = (Ride.pingMs <= 0) and ms or (Ride.pingMs * 0.7 + ms * 0.3)
             Ride.pingCount, Ride.pingOthers = cnt, others
         end
-        if Ride.pingSource == "AVERAGE" and not Ride.autoLead and not others and not Ride.warnedOthers
+        if Ride.pingSource == "AVERAGE" and Ride.leadMode == "MANUAL" and not others and not Ride.warnedOthers
             and #Players:GetPlayers() > 1 then
             Ride.warnedOthers = true
             F.notify("Can't read other players' pings in this game — using yours only", "warn")
         end
     end
     local want = 0
-    if Ride.pingComp and not Ride.locallyOwned(part) then want = Ride.viewLag() end
+    local wasNative = Ride.native
+    Ride.nativeStep(now, part, hum)
+    if Ride.pingComp and not Ride.native and not Ride.locallyOwned(part) then want = Ride.viewLag() end
+    if Ride.native and not wasNative then Ride.leadTime = 0 end
     -- eased, so a ping change doesn't jump you along the object on their screens
     if Ride.leadFresh then
         Ride.leadTime, Ride.leadFresh = want, false
@@ -5524,6 +5603,7 @@ function Ride.lock()
     Ride.moveGap, Ride.lastGap = 1/60, 1/60
     Ride.stepVel, Ride.stepAng = Vector3.new(0, 0, 0), Vector3.new(0, 0, 0)
     Ride.kind, Ride.kFrames, Ride.kStale = "", 0, 0
+    Ride.native, Ride.nativeOff, Ride.floorT = false, false, os.clock()
     Ride.sentLog, Ride.viewGap = {}, 0
 
     -- the route is kept when you lock back onto the same object
@@ -5755,6 +5835,7 @@ end
 
 function Fly.onRelease(dir)
     Fly.held[dir] = nil
+    Air.held[dir] = nil
 end
 
 -- SNAP WHEN CUT: straight to the new spot, no glide. Still stops short
@@ -5901,8 +5982,8 @@ function Fly.stop(reason)
     end
     if root and root.Parent then
         pcall(function()
-            -- stand up straight again
-            local look = root.CFrame.LookVector
+            -- stand up straight again (mid-spin: the way you were facing, not the way you're turned)
+            local look = (Air.spinSt.ang ~= 0) and Fly.rot.LookVector or root.CFrame.LookVector
             local flat = Vector3.new(look.X, 0, look.Z)
             if flat.Magnitude > 1e-3 then root.CFrame = CFrame.lookAt(root.Position, root.Position + flat) end
             root.AssemblyAngularVelocity = Fly.ZERO
@@ -5910,6 +5991,7 @@ function Fly.stop(reason)
     end
     Fly.root, Fly.hum, Fly.savedAuto, Fly.home, Fly.pos = nil, nil, nil, nil, nil
     Fly.partnerRoot, Fly.facing = nil, ""
+    Air.spinSt.ang, Air.spinSt.rate = 0, 0
     if Fly.refreshUI then Fly.refreshUI() end
     if not quiet then F.notify(reason and ("Stopped flying — " .. reason) or "Stopped flying", "info") end
 end
@@ -6018,7 +6100,10 @@ function Fly.step(dt)
         rot = rot * CFrame.Angles(Fly.tilt.X, 0, Fly.tilt.Z)
     end
     if Air.tilt ~= 0 then rot = rot * CFrame.Angles(Air.tilt, 0, 0) end   -- into a dash, thrown back by a bounce
+    local turn = Air.turn(dt)
+    if turn then rot = rot * turn end                                     -- AERIAL FIGHT: SPIN
     Air.vibrate(root, rot, dt, now)        -- root.CFrame: shaking in a clash, else just turned
+    Air.show.redraw()                      -- turned after the show drew you: drawn again where it had you
     root.AssemblyAngularVelocity = Fly.ZERO
 
     Fly.animStep(actual.Magnitude)
@@ -6037,8 +6122,10 @@ end
 --  knockback, the vibrating, the cruise. Nothing of theirs is moved:
 --  if they run this too, their script does the same for them, and
 --  you travel together. Only you see the afterimages, speed lines,
---  view widen, flashes and camera kicks. No text on screen: what's
---  happening is in the tab.
+--  view widen, flashes, camera kicks and the SUPREME SHOW (further
+--  down). No text on screen: what's happening is in the tab.
+--  AUTO LOOP dashes you in on the beat by itself, SPIRAL circles you
+--  round them between dashes, SPIN keeps you turning.
 --  Every move here, all together, is 40 studs a second at most.
 -- ============================================================
 Air.ZERO = Vector3.new(0, 0, 0)
@@ -6053,10 +6140,13 @@ Air.LIMITS = {
     knock = { 0, 6 }, clashTime = { 0.3, 3 }, shake = { 0, 100 },
     chargeSpeed = { 10, 40 }, backSpeed = { 5, 40 }, knockSpeed = { 10, 40 },
     cruiseSpeed = { 0, 30 }, cruiseTurn = { 0, 30 },
+    spiralSpeed = { 0, 40 }, spinSpeed = { 0.5, 4 }, showSize = { 8, 60 }, showRate = { 0.5, 4 },
 }
-Air.FLAGS = { "cruise", "flashes", "camKick", "dashFx" }
+Air.FLAGS = { "cruise", "flashes", "camKick", "dashFx", "loop", "spiral", "spin",
+    "supreme", "showMove", "showTrails", "showGhosts", "showRings", "duelCam" }
 -- typed past the slider: these keep limits (speeds, 40 at most)
-Air.HARD = { chargeSpeed = true, backSpeed = true, knockSpeed = true, cruiseSpeed = { 0, 40 } }
+Air.HARD = { chargeSpeed = true, backSpeed = true, knockSpeed = true, cruiseSpeed = { 0, 40 },
+    spiralSpeed = true, spinSpeed = true, showSize = { 6, 120 }, showRate = { 0.25, 8 } }
 
 -- a 0 to 100 aerial fight count for each player, forgotten when they leave.
 -- (fields on Air, not new locals: the main chunk is near Luau's 200)
@@ -6073,7 +6163,7 @@ F.own(Players.PlayerRemoving:Connect(function(player)
 end))
 
 function Air.saveData()
-    local d = { hitAnim = Air.hitAnim }
+    local d = { hitAnim = Air.hitAnim, quality = Air.quality }
     for k in pairs(Air.LIMITS) do d[k] = Air[k] end
     for _, k in ipairs(Air.FLAGS) do d[k] = Air[k] end
     return d
@@ -6089,6 +6179,7 @@ function Air.loadData(d)
         if type(d[k]) == "boolean" then Air[k] = d[k] end
     end
     if type(d.hitAnim) == "string" then Air.hitAnim = d.hitAnim:match("%d+") or "" end
+    if Air.show.QUALITY[d.quality] then Air.quality = d.quality end
     -- a save from before v7.11.0 (it has TIME BETWEEN CHARGES) with the old
     -- default back-off speed takes the new default
     if d.gap ~= nil and tonumber(d.backSpeed) == 20 then Air.backSpeed = 40 end
@@ -6177,7 +6268,7 @@ end
 
 -- ---------- on your screen only (no text) ----------
 function Air.flash(pos, col, size)
-    if not Air.flashes then return end
+    if not Air.flashes or Air.show.on then return end      -- the show has its own
     local p = Instance.new("Part")
     p.Name = "FNFAirFlash"
     p.Shape = Enum.PartType.Ball
@@ -6218,7 +6309,7 @@ end
 
 -- every frame of a dash: an afterimage every FX.every seconds, FX.most a dash
 function Air.trail(now)
-    if not Air.dashFx or Air.trailN >= Air.FX.most or now - Air.trailT < Air.FX.every then return end
+    if Air.show.on or not Air.dashFx or Air.trailN >= Air.FX.most or now - Air.trailT < Air.FX.every then return end
     Air.trailN, Air.trailT = Air.trailN + 1, now
     local ok, err = pcall(Air.afterimage)
     if not ok then F.log("aerial fight afterimage: " .. tostring(err)) end
@@ -6404,6 +6495,60 @@ function Air.say(msg)
     if Air.refreshUI then pcall(Air.refreshUI) end
 end
 
+-- ---------- the beat ----------
+-- It runs at your BPM setting, and your notes pull it onto the song.
+function Air.bpm()
+    return math.clamp(tonumber(StatusState.bpm) or 100, 40, 300)
+end
+
+function Air.pullBeat()
+    local half = Air.beat * 2
+    Air.beat = Air.beat - (half - math.floor(half + 0.5)) / 2 * 0.3
+end
+
+-- ---------- SPIRAL ----------
+-- Round them on a ring that keeps tipping over, so you go up, down and
+-- around. It tips on the same clock for everyone: two of you circling each
+-- other go round the same ring on opposite sides.
+function Air.orbit(rel, away, dt, now, share)
+    local t = Air.serverNow()
+    local ring = CFrame.fromAxisAngle(Air.UP, (t * 0.8) % (2 * math.pi)) * CFrame.Angles(math.sin(t * 1.3) * 0.9, 0, 0)
+    local way = ring.UpVector:Cross(away)
+    if way.Magnitude < 0.05 then return Air.ZERO end
+    way = way.Unit
+    local most = Air.fightDist * 0.6
+    if (way.Y < 0 and (rel.Y < -most or Air.overFloor(now))) or (way.Y > 0 and rel.Y > most) then
+        way = Vector3.new(way.X, 0, way.Z)          -- not into the floor, not too far over or under them
+    end
+    return way * (Air.spiralSpeed * share * dt)
+end
+
+-- is the floor right under you?
+function Air.overFloor(now)
+    if now < Air.floorT then return Air.floorNear end
+    Air.floorT = now + 0.15
+    local root = Fly.root
+    if not root then return false end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local skip = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then table.insert(skip, plr.Character) end
+    end
+    params.FilterDescendantsInstances = skip
+    Air.floorNear = Workspace:Raycast(root.Position, -Air.UP * 5, params) ~= nil
+    return Air.floorNear
+end
+
+-- ---------- SPIN ----------
+-- The turn you're in right now, or nil when you're upright. Barrel rolls on a
+-- dash, flips on the way out, round and round in between.
+function Air.turn(dt)
+    local want = (Air.on and Air.spin) and math.min(Air.spinSpeed * (Air.phase == "DASH" and 1.3 or 1), 4) or 0
+    local axis = (Air.phase == "DASH") and "Z" or ((Air.phase == "SPACE" and Air.backing) and "X" or "Y")
+    return Air.show.spin(Air.spinSt, want, axis, dt)
+end
+
 -- ---------- their poses ----------
 function Air.unbindFoe()
     for _, k in ipairs({ "foeConn", "foeCharConn" }) do
@@ -6443,6 +6588,7 @@ function Air.onTheirPose(track)
     local now = os.clock()
     table.insert(Air.theirs, now - Air.lag())
     while #Air.theirs > 0 and now - Air.theirs[1] > 3 do table.remove(Air.theirs, 1) end
+    Air.show.note(now)
 end
 
 -- did they hit a pose within the window of the moment you reached them?
@@ -6458,8 +6604,17 @@ end
 -- dashes you at them. Poses mid-dash, mid-hit, in a clash or while you're
 -- knocked back don't start another, so mashing doesn't speed it up.
 function Air.onPress(dir)
-    if not Air.on or Air.phase ~= "SPACE" then return end
+    if not Air.on then return end
     local now = os.clock()
+    Air.held[dir] = now
+    Air.pullBeat()
+    Air.show.note(now)                 -- on your screen every note sets off a clash
+    if Air.phase == "DASH" and Air.auto then
+        Air.auto, Air.press = false, { t = now, dir = dir }      -- AUTO LOOP's dash: yours now
+        return
+    end
+    if Air.phase ~= "SPACE" then return end
+    Air.auto, Air.loopBeat = false, math.floor(Air.beat)
     Air.press, Air.arrive = { t = now, dir = dir }, nil
     Air.backing = false
     Air.setPhase("DASH", now)
@@ -6495,6 +6650,8 @@ function Air.start()
     Air.arrive, Air.press, Air.theirs = nil, nil, {}
     Air.tilt, Air.tiltKick = 0, 0
     Air.backing, Air.knockDir, Air.knockLeft = true, nil, 0
+    Air.beat = (Air.serverNow() * Air.bpm() / 60) % 64
+    Air.loopBeat, Air.auto, Air.held, Air.floorT = math.floor(Air.beat), false, {}, 0
     if Fly.home then
         -- your poses don't move you while you fight: any pose move left is your spot now
         Fly.home = Fly.home + Fly.retOff
@@ -6514,6 +6671,8 @@ function Air.stop(reason)
     Air.phase = "OFF"
     Air.unbindFoe()
     Air.arrive, Air.press, Air.theirs = nil, nil, {}
+    Air.auto, Air.held = false, {}
+    Air.show.stop()
     Air.tilt, Air.tiltKick = 0, 0
     Air.stopAnims(0.2)
     Air.say(reason and ("stopped: " .. reason) or "stopped")
@@ -6557,6 +6716,19 @@ function Air.step(dt, now)
     local rel = home - fr.Position
     local d = rel.Magnitude
     local away = (d > 0.05) and (rel / d) or -Fly.rot.LookVector
+    Air.beat = Air.beat + dt * Air.bpm() / 60
+    if Air.supreme then
+        if not Air.show.on or Air.show.ending then Air.show.start() end
+    elseif Air.show.on then
+        Air.show.stop()
+    end
+    if Air.loop and Air.phase == "SPACE" and not Air.backing and d <= Air.fightDist * 1.5
+        and math.floor(Air.beat) > Air.loopBeat then
+        -- AUTO LOOP: in on the beat without a pose. It's not a hit of yours.
+        Air.loopBeat, Air.auto = math.floor(Air.beat), true
+        Air.press, Air.arrive = nil, nil
+        Air.setPhase("DASH", now)
+    end
     local ph, t = Air.phase, now - Air.phaseT
     local radial = 0           -- studs further from them this frame (less than 0: closer)
     local extra = Air.ZERO
@@ -6575,15 +6747,28 @@ function Air.step(dt, now)
             Air.arrive = now
             Air.setPhase("IMPACT", now)
             Air.flash(mid, Color3.new(1, 1, 1), 3)
-            Air.screenFlash(now)
-            Air.kick(Air.press and Air.press.dir)
+            if not Air.show.on then
+                if not Air.auto then Air.screenFlash(now) end
+            elseif not Air.showMove then
+                Air.show.strike(now, mid, away, not Air.auto)      -- drawn where you are: the real hit is the clash
+            end
+            if not Air.auto then Air.kick(Air.press and Air.press.dir) end
         elseif t > Air.fightDist / Air.chargeSpeed + 1 then
-            Air.miss(now, away, mid, "couldn't reach them")
+            if Air.auto then
+                Air.auto, Air.backing = false, true                -- no pose, no miss
+                Air.setPhase("SPACE", now)
+            else
+                Air.miss(now, away, mid, "couldn't reach them")
+            end
         end
         ph, t = Air.phase, now - Air.phaseT
     end
     if ph == "IMPACT" then
-        if Air.theyHit(Air.arrive) then
+        if Air.auto then
+            Air.auto, Air.backing = false, true                    -- AUTO LOOP: straight back out
+            Air.setPhase("SPACE", now)
+            Air.tiltKick = math.min(Air.tiltKick + 0.35, 0.9)
+        elseif Air.theyHit(Air.arrive) then
             Air.clash(now, mid)
         elseif now >= Air.arrive + Air.lag() then
             -- their pose would have reached you by now: no clash, so you
@@ -6622,12 +6807,15 @@ function Air.step(dt, now)
             -- out (or in) to fighting distance after your own hit
             radial = math.clamp(Air.fightDist - d, -Air.backSpeed * dt, Air.backSpeed * dt)
             if math.abs(Air.fightDist - d) < 0.2 then Air.backing = false end
-        elseif d > Air.fightDist + 2 then
+        elseif d > Air.fightDist + (Air.spiral and 0.05 or 2) then
             radial = closeIn(Air.fightDist, Air.backSpeed)      -- they drifted off: close in again
         end
     end
 
     local move = away * radial + extra
+    if Air.spiral and Air.spiralSpeed > 0 then
+        move = move + Air.orbit(rel, away, dt, now, (ph == "SPACE") and 1 or 0.35)
+    end
     if Air.cruise and Air.cruiseSpeed > 0 then
         local h = Air.heading(home, fr.Position)
         -- If they don't cruise with you, the course mustn't drag you off from
@@ -6653,6 +6841,10 @@ function Air.miss(now, away, mid, why)
     Air.setPhase("KNOCK", now)
     Air.tiltKick = math.min(Air.tiltKick + 0.55, 0.9)
     Air.flash(mid, Air.RED, 3)
+    if Air.show.on then
+        local me = Air.show.A
+        Air.show.ring(me and me.pos or mid, Air.UP, 7, Air.RED, now)
+    end
     Air.playHit()
     Air.say("knocked back")
 end
@@ -6662,6 +6854,7 @@ function Air.clash(now, mid)
     Air.last = "CLASH: you both hit at once"
     Air.setPhase("CLASH", now)
     Air.flash(mid, Air.GOLD, 6)
+    Air.show.lock(now, Air.clashTime)
     if Air.camKick then pcall(function() FNFCamera:DoubleNoteZoom(1) end) end
     Air.say("CLASH with " .. Air.foe.DisplayName)
 end
@@ -6699,7 +6892,9 @@ function Air.vibrate(root, rot, dt, now)
             math.sin(now * tau * 6.1 + 3.1)) * (0.7 * amt)
     end
     local step = want - Air.jit
-    local room = math.max(0, Air.MAX - root.AssemblyLinearVelocity.Magnitude) * dt
+    local going = root.AssemblyLinearVelocity.Magnitude
+    if Fly.lv then going = math.max(going, Fly.lv.VectorVelocity.Magnitude) end
+    local room = math.max(0, Air.MAX - going) * dt
     if step.Magnitude > room then step = (room > 0) and step.Unit * room or Air.ZERO end
     Air.jit = Air.jit + step
     local cf = CFrame.new(root.Position + step) * rot
@@ -6720,6 +6915,771 @@ function Air.tryShake()
     local now = os.clock()
     Air.shakeT0, Air.shakeUntil = now, now + Air.clashTime
     Air.say(string.format("trying the shake: %.1f s (CLASH TIME) at %.0f%% (CLASH VIBRATION)", Air.clashTime, Air.shake))
+end
+
+-- ============================================================
+--  SUPREME SHOW (part of AERIAL FIGHT; ONLY YOU SEE THIS)
+--  The two of you drawn fighting at full speed: spiralling round each
+--  other, crossing over, clashing on the beat and bursting apart, with
+--  trails, afterimages, shock rings and sparks, and a camera that keeps
+--  both of you in view. There's no speed limit on it, because it's a
+--  drawing: your body is drawn away from your real spot right before
+--  each frame is shown and put back before anything moves or is sent.
+--  Your real character only does what AERIAL FIGHT does (40 studs a
+--  second at most), and that's what everyone else sees.
+-- ============================================================
+Air.show.QUALITY = {
+    LOW  = { ghosts = 2, trails = 1, sparks = 5,  rings = 3, light = false },
+    MED  = { ghosts = 4, trails = 3, sparks = 10, rings = 5, light = true },
+    HIGH = { ghosts = 7, trails = 3, sparks = 18, rings = 8, light = true },
+}
+Air.show.LOWER = { HIGH = "MED", MED = "LOW" }
+Air.show.NEXT  = { HIGH = "MED", MED = "LOW", LOW = "HIGH" }
+Air.show.GHOST_LIFE, Air.show.RING_LIFE = 0.26, 0.34
+Air.show.MOST_PARTS = 26          -- body parts an afterimage copies, at most
+
+do
+    local S = Air.show
+    local ZERO, UP, WHITE = Air.ZERO, Air.UP, Color3.new(1, 1, 1)
+
+    -- ---------- small helpers ----------
+    local function quiet(p)          -- a part that's only there to be seen
+        p.Anchored = true
+        p.CanCollide, p.CanTouch, p.CanQuery = false, false, false
+        p.CastShadow = false
+        return p
+    end
+
+    function S.dot(name)             -- an invisible speck to hang things on
+        local p = quiet(Instance.new("Part"))
+        p.Name = name
+        p.Transparency = 1
+        p.Size = Vector3.new(0.05, 0.05, 0.05)
+        p.Parent = S.folder
+        return p
+    end
+
+    function S.randomWay()           -- any way at all, a little less straight up and down
+        local y = (math.random() * 2 - 1) * 0.85
+        local a = math.random() * 2 * math.pi
+        local r = math.sqrt(1 - y * y)
+        return Vector3.new(math.cos(a) * r, y, math.sin(a) * r)
+    end
+
+    function S.across(v)             -- some way square to v
+        local c = v:Cross(S.randomWay())
+        if c.Magnitude < 0.05 then c = v:Cross(math.abs(v.Y) < 0.9 and UP or Vector3.new(1, 0, 0)) end
+        return c.Unit
+    end
+
+    -- ---------- the two fighters ----------
+    function S.fighter(slot, char)
+        local f = S[slot]
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if f and (f.char ~= char or f.root ~= root or not root) then
+            S.drop(f)
+            S[slot], f = nil, nil
+        end
+        if not root then return nil end
+        if not f then
+            f = { char = char, root = root, trails = {}, ghosts = {}, ghostI = 0, ghostT = 0, travel = 0,
+                  jointT = -10, spin = { ang = 0, rate = 0, axis = "Y" }, face = nil, pos = nil }
+            S[slot] = f
+        end
+        return f
+    end
+
+    function S.drop(f)
+        S.undraw(f)
+        for _, t in ipairs(f.trails) do pcall(function() t.part:Destroy() end) end
+        for _, g in ipairs(f.ghosts) do
+            for _, p in ipairs(g.parts) do pcall(function() p:Destroy() end) end
+        end
+        f.trails, f.ghosts = {}, {}
+    end
+
+    -- The joint between the root part and the body: the old kind (Motor6D) or
+    -- the new one (an attachment on the root). Changing it moves the body on
+    -- your screen and leaves the root part, which is what's sent, alone.
+    function S.joint(f, now)
+        if f.joint and f.joint.Parent then return true end
+        f.joint, f.set = nil, nil
+        if now - f.jointT < 1 then return false end
+        f.jointT = now
+        for _, d in ipairs(f.char:GetDescendants()) do
+            if d:IsA("Motor6D") and d.Part0 == f.root then
+                f.joint, f.prop = d, "C0"
+                break
+            elseif d.ClassName == "AnimationConstraint" and d.Attachment0 and d.Attachment0.Parent == f.root then
+                f.joint, f.prop = d.Attachment0, "CFrame"
+            end
+        end
+        return f.joint ~= nil
+    end
+
+    function S.draw(f, cf, now)
+        if not S.joint(f, now) then return end
+        local cur = f.joint[f.prop]
+        if not (f.set and cur == f.set) then f.base = cur end     -- else it's still ours from last frame
+        f.joint[f.prop] = (f.root.CFrame:Inverse() * cf) * f.base
+        f.set = f.joint[f.prop]
+    end
+
+    -- Roblox doesn't say whether a frame's bound steps or its RenderStepped
+    -- events run first, so both orders have to come out right: if FLY turns
+    -- you after the show drew you, the drawing is worked out again.
+    function S.redraw()
+        local f = S.A
+        if S.on and f and f.set and f.cf and f.root.Parent then S.draw(f, f.cf, os.clock()) end
+    end
+
+    function S.undraw(f)
+        if f.joint and f.set then
+            pcall(function()
+                if f.joint[f.prop] == f.set then f.joint[f.prop] = f.base end
+            end)
+        end
+        f.set = nil
+    end
+
+    -- before physics: both bodies back where they really are
+    function S.restore()
+        if S.A then S.undraw(S.A) end
+        if S.B then S.undraw(S.B) end
+    end
+
+    -- ---------- trails ----------
+    -- One wide streak from the chest, and two thin ones off to the sides
+    -- that wind round it as the body spins.
+    function S.trail(f, i)
+        local t = f.trails[i]
+        if t then return t end
+        local wide = i == 1
+        local part = S.dot("Trail")
+        local w = wide and 0.8 or 0.2
+        local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment")
+        a0.Position, a1.Position = Vector3.new(0, w, 0), Vector3.new(0, -w, 0)
+        a0.Parent, a1.Parent = part, part
+        local tr = Instance.new("Trail")
+        tr.Attachment0, tr.Attachment1 = a0, a1
+        tr.Color = ColorSequence.new(WHITE)
+        tr.Transparency = NumberSequence.new(wide and 0.25 or 0.05, 1)
+        tr.WidthScale = NumberSequence.new(1, 0)
+        tr.Lifetime = wide and 0.34 or 0.26
+        tr.MinLength = 0.05
+        tr.FaceCamera = true
+        tr.LightEmission, tr.LightInfluence = 1, 0
+        pcall(function() tr.Brightness = 3 end)
+        tr.Enabled = false
+        tr.Parent = part
+        t = { part = part, trail = tr, side = wide and 0 or (i == 2 and 1.7 or -1.7) }
+        f.trails[i] = t
+        return t
+    end
+
+    function S.moveTrails(f, cf)
+        local want = Air.showTrails and S.QUALITY[S.q].trails or 0
+        for i = 1, want do
+            local t = S.trail(f, i)
+            t.part.CFrame = cf * CFrame.new(t.side, 0, 0)
+            if not t.trail.Enabled then t.trail:Clear(); t.trail.Enabled = true end
+        end
+        for i = want + 1, #f.trails do
+            if f.trails[i].trail.Enabled then f.trails[i].trail.Enabled = false end
+        end
+    end
+
+    -- ---------- afterimages ----------
+    -- Glowing copies of the body's parts, made once and used again and again.
+    function S.newGhost(f)
+        local g = { parts = {}, from = {}, t = -10, step = 5 }
+        for _, d in ipairs(f.char:GetDescendants()) do
+            if #g.parts >= S.MOST_PARTS then break end
+            if d:IsA("BasePart") and d ~= f.root and d.Transparency < 1 and not d:FindFirstChildOfClass("WrapLayer") then
+                local ok, p = pcall(function() return d:Clone() end)
+                if ok and p then
+                    for _, c in ipairs(p:GetChildren()) do
+                        if c:IsA("SpecialMesh") then
+                            pcall(function() c.TextureId = "" end)
+                        else
+                            c:Destroy()
+                        end
+                    end
+                    quiet(p)
+                    p.Name = "Afterimage"
+                    p.Material = Enum.Material.Neon
+                    p.Color = WHITE
+                    p.Transparency = 1
+                    pcall(function() p.TextureID = "" end)
+                    pcall(function() p.UsePartColor = true end)
+                    p.Parent = S.folder
+                    table.insert(g.parts, p)
+                    table.insert(g.from, d)
+                end
+            end
+        end
+        table.insert(f.ghosts, g)
+        return g
+    end
+
+    -- leave one where the body is drawn now (its real parts haven't moved yet)
+    function S.leaveGhost(f, cf, now)
+        local most = S.QUALITY[S.q].ghosts
+        local g
+        if #f.ghosts < most then
+            g = S.newGhost(f)
+        else
+            f.ghostI = f.ghostI % most + 1
+            g = f.ghosts[f.ghostI]
+        end
+        local move = cf * f.root.CFrame:Inverse()
+        for i, p in ipairs(g.parts) do
+            if g.from[i].Parent then p.CFrame = move * g.from[i].CFrame end
+        end
+        g.t, g.step = now, -1
+    end
+
+    function S.fadeGhosts(f, now)
+        for _, g in ipairs(f.ghosts) do
+            if g.step < 5 then
+                local step = math.min(math.floor((now - g.t) / S.GHOST_LIFE * 5), 5)
+                if step ~= g.step then
+                    g.step = step
+                    local see = (step >= 5) and 1 or 0.45 + 0.11 * step
+                    for _, p in ipairs(g.parts) do p.Transparency = see end
+                end
+            end
+        end
+    end
+
+    -- ---------- shock rings ----------
+    -- A circle out of four curved beams, growing and fading.
+    function S.newRing()
+        local r = { part = S.dot("Ring"), atts = {}, beams = {}, t = -10 }
+        for i = 1, 4 do
+            local a = Instance.new("Attachment")
+            a.CFrame = CFrame.Angles(0, 0, (i - 1) * math.pi / 2 + math.pi / 2)      -- its X runs along the circle
+            a.Parent = r.part
+            r.atts[i] = a
+        end
+        for i = 1, 4 do
+            local b = Instance.new("Beam")
+            b.Attachment0, b.Attachment1 = r.atts[i], r.atts[i % 4 + 1]
+            b.Segments = 12
+            b.FaceCamera = true
+            b.LightEmission, b.LightInfluence = 1, 0
+            pcall(function() b.Brightness = 3 end)
+            b.Enabled = false
+            b.Parent = r.part
+            r.beams[i] = b
+        end
+        table.insert(S.rings, r)
+        return r
+    end
+
+    function S.ring(pos, normal, size, col, now)
+        if not Air.showRings then return end
+        local most = S.QUALITY[S.q].rings
+        local r
+        for _, x in ipairs(S.rings) do if not x.live then r = x break end end
+        if not r and #S.rings < most then r = S.newRing() end
+        if not r then                       -- all busy: the oldest one starts again
+            for _, x in ipairs(S.rings) do if not r or x.t < r.t then r = x end end
+        end
+        if not r then return end
+        local up = math.abs(normal.Y) > 0.98 and Vector3.new(1, 0, 0) or UP
+        r.part.CFrame = CFrame.lookAt(pos, pos + normal, up)
+        r.t, r.size, r.live = now, size, true
+        for _, b in ipairs(r.beams) do
+            b.Color = ColorSequence.new(col or WHITE)
+            b.Enabled = true
+        end
+        S.growRing(r, now)
+    end
+
+    function S.growRing(r, now)
+        local k = (now - r.t) / S.RING_LIFE
+        if k >= 1 then
+            r.live = false
+            for _, b in ipairs(r.beams) do b.Enabled = false end
+            return
+        end
+        local rad = 0.6 + r.size * (1 - (1 - k) ^ 3)
+        local see = NumberSequence.new(k * k)
+        local w = 0.08 + 0.9 * (1 - k)
+        for i, a in ipairs(r.atts) do
+            local th = (i - 1) * math.pi / 2
+            a.Position = Vector3.new(math.cos(th) * rad, math.sin(th) * rad, 0)
+        end
+        for _, b in ipairs(r.beams) do
+            b.CurveSize0, b.CurveSize1 = 0.5523 * rad, 0.5523 * rad        -- what makes four curves a circle
+            b.Width0, b.Width1 = w, w
+            b.Transparency = see
+        end
+    end
+
+    -- ---------- sparks, the flash and its light ----------
+    function S.sparks(pos, n)
+        if not Air.showRings then return end
+        S.sparkI = (S.sparkI or 0) % 3 + 1
+        local s = S.sparkers[S.sparkI]
+        if not s then
+            local part = S.dot("Sparks")
+            local a = Instance.new("Attachment")
+            a.Parent = part
+            local e = Instance.new("ParticleEmitter")
+            e.Enabled = false
+            e.Texture = "rbxasset://textures/particles/sparkles_main.dds"       -- comes with Roblox
+            e.Color = ColorSequence.new(WHITE)
+            e.LightEmission, e.LightInfluence = 1, 0
+            e.Size = NumberSequence.new(0.9, 0)
+            e.Transparency = NumberSequence.new(0, 1)
+            e.Lifetime = NumberRange.new(0.12, 0.32)
+            e.Speed = NumberRange.new(30, 75)
+            e.Drag = 4
+            e.SpreadAngle = Vector2.new(180, 180)
+            pcall(function()
+                e.Orientation = Enum.ParticleOrientation.VelocityParallel
+                e.Squash = NumberSequence.new(1.5)         -- stretched the way they fly
+            end)
+            e.Parent = a
+            s = { part = part, e = e }
+            S.sparkers[S.sparkI] = s
+        end
+        s.part.CFrame = CFrame.new(pos)
+        s.e:Emit(n)
+    end
+
+    -- the flash and the light it throws on what's around: with the rest of
+    -- AERIAL FIGHT's flashes, never more than about three a second
+    function S.flash(pos, big, now)
+        if not Air.flashes or now - Air.flashT < Air.FX.flashGap then return end
+        Air.flashT = now
+        if not S.ball then
+            local p = quiet(Instance.new("Part"))
+            p.Name = "Flash"
+            p.Shape = Enum.PartType.Ball
+            p.Material = Enum.Material.Neon
+            p.Color = WHITE
+            p.Parent = S.folder
+            local l = Instance.new("PointLight")
+            l.Color = WHITE
+            l.Shadows = false
+            l.Parent = p
+            S.ball, S.light = p, l
+        end
+        S.ball.CFrame = CFrame.new(pos)
+        S.flashT0, S.flashBig = now, big
+        S.fadeFlash(now)
+    end
+
+    function S.fadeFlash(now)
+        if not S.ball or not S.flashT0 then return end
+        local k = (now - S.flashT0) / 0.2
+        if k >= 1 then
+            S.flashT0 = nil
+            S.ball.Transparency = 1
+            S.light.Enabled = false
+            return
+        end
+        S.ball.Size = Vector3.new(1, 1, 1) * ((S.flashBig and 5 or 3) * (0.35 + 0.65 * k))
+        S.ball.Transparency = 0.15 + 0.85 * k
+        S.light.Enabled = S.QUALITY[S.q].light
+        S.light.Range = S.flashBig and 40 or 24
+        S.light.Brightness = (S.flashBig and 6 or 3) * (1 - k)
+    end
+
+    -- ---------- a clash ----------
+    -- how busy the notes are, 0 to 1
+    function S.hot()
+        return math.clamp(S.heat / 6, 0, 1)
+    end
+
+    function S.strike(now, pos, line, strong)
+        local hot = S.hot()
+        line = line.Magnitude > 0.05 and line.Unit or UP
+        S.strikes = S.strikes + 1
+        -- the big rings no more than twice a second: in a fast run the small
+        -- ones keep coming and the two of you stay easy to see
+        local big = strong and now - S.bigT > 0.5
+        if big then S.bigT = now end
+        S.ring(pos, line, big and 11 or 4.5, WHITE, now)
+        S.sparks(pos, math.ceil(S.QUALITY[S.q].sparks * (strong and 1.6 or 0.8) * (0.6 + 0.6 * hot)))
+        if big then
+            S.ring(pos, UP, 15, WHITE, now)
+            -- the ground feels the big ones
+            if S.floorY and pos.Y - S.floorY < 25 and pos.Y > S.floorY then
+                S.ring(Vector3.new(pos.X, S.floorY + 0.25, pos.Z), UP, 12, WHITE, now)
+            end
+        end
+        S.flash(pos, big, now)
+        if Air.camKick then S.shake = math.max(S.shake, big and 0.55 or 0.16) end
+    end
+
+    -- a note, yours or theirs: go for each other right now
+    function S.note(now)
+        if not S.on or S.ending then return end
+        S.heat = math.min(S.heat + 1, 12)
+        local p = S.pass
+        if not p or p.kind == "LOCK" then return end
+        local quick = 0.1 - 0.035 * S.hot()                    -- the faster the notes, the faster the exchange
+        local from, u = S.offset(p, now)
+        local left = (1 - u) * (p.dur - p.hold) / math.max(1 - p.u0, 1e-3)
+        if now > p.t0 + p.hold and left <= quick then          -- about to clash anyway
+            p.strong = true
+            return
+        end
+        -- out already: straight back in. Only just clashed: a flick out and in
+        if u < 0.5 then u = math.min(1 - u, 0.6) end
+        p.t0, p.hold, p.dur, p.u0, p.strong = now, 0, quick, u, true
+        S.resid = S.resid + from - S.offset(p, now)            -- no jump: that's eased away
+    end
+
+    -- a real CLASH: held together, shaking, then blown apart
+    function S.lock(now, time)
+        if not S.on or not Air.showMove then return end
+        local dir = S.way or S.randomWay()
+        S.pass = { kind = "LOCK", dir = dir, axis = S.across(dir), turns = 1.5 * time, t0 = now, hold = 0,
+                   dur = math.max(time, 0.2), u0 = 0, strong = true }
+        S.lockRing = now
+    end
+
+    -- ---------- the moves ----------
+    -- A pass starts the moment they burst apart from one clash and ends at the
+    -- next, on the beat. SPIRAL winds out and back in, CROSS flies past each
+    -- other and turns round, SWEEP is the long one for a held note.
+    function S.nextPass(now, hold)
+        local rate = math.clamp(Air.showRate, 0.25, 8) * (S.hot() > 0.75 and 2 or 1)
+        local per = 60 / Air.bpm() / rate
+        local n = math.floor(Air.beat * rate + 0.35) + 1
+        local dur = (n - Air.beat * rate) * per
+        while dur < 0.16 do n, dur = n + 1, dur + per end
+        local kind = (math.random() < 0.4) and "CROSS" or "SPIRAL"
+        for _, t in pairs(Air.held) do
+            if now - t > 0.4 then kind = "SWEEP" end
+        end
+        if kind == "SWEEP" then
+            while dur < 1 do n, dur = n + 1, dur + per end
+        end
+        local bar = n / rate / 4
+        local dir = S.randomWay()
+        for _ = 1, 6 do
+            if not S.way or math.abs(dir:Dot(S.way)) < 0.6 then break end      -- a real change of direction
+            dir = S.randomWay()
+        end
+        local turns = (kind == "SWEEP") and (1.2 * dur) or (0.35 + 0.5 * math.random())
+        if math.random() < 0.5 then turns = -turns end
+        S.pass = { kind = kind, dir = dir, axis = S.across(dir), turns = turns, t0 = now,
+                   hold = math.min(hold, dur * 0.4), dur = dur, u0 = 0,
+                   strong = math.abs(bar - math.floor(bar + 0.5)) < 1e-3 }
+    end
+
+    -- where you are from the middle of it (they're on the other side), and how
+    -- far through the pass it is
+    function S.offset(p, now)
+        local t = math.max(now - p.t0 - p.hold, 0)
+        local u = math.min(p.u0 + (1 - p.u0) * t / math.max(p.dur - p.hold, 1e-3), 1)
+        local near = Air.contact / 2
+        local far = math.max(Air.showSize / 2, near) - near
+        local r, side = near, 0
+        if p.kind == "CROSS" then
+            local s = math.sin(2 * math.pi * u)
+            r = (s < 0 and -1 or 1) * math.abs(s) ^ 0.6 * far + near * math.cos(math.pi * u)
+            side = near * math.sin(math.pi * u)            -- past each other, not through
+        elseif p.kind ~= "LOCK" then
+            local s = math.max(math.sin(math.pi * u), 0)
+            if p.kind == "SWEEP" then s = math.min(s * 2.2, 1) end
+            r = near + far * s ^ 0.55                      -- fastest right at the clash
+        end
+        local d = CFrame.fromAxisAngle(p.axis, p.turns * 2 * math.pi * (u - 0.5)) * p.dir
+        return d * r + p.axis * side, u
+    end
+
+    -- ---------- room to fight in ----------
+    -- Lifted off the floor, and squeezed if there are walls or a ceiling.
+    function S.room(now, mid)
+        if now < S.roomT then return end
+        S.roomT = now + 0.2
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local skip = { S.folder }
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then table.insert(skip, plr.Character) end
+        end
+        params.FilterDescendantsInstances = skip
+        pcall(function() params.RespectCanCollide = true end)
+        local function free(from, dir, len)
+            local hit = Workspace:Raycast(from, dir * len, params)
+            return hit and (hit.Position - from).Magnitude or len, hit ~= nil
+        end
+        -- how far up and down the bodies reach: the pass, the drifting middle, themselves
+        local far, body = Air.showSize / 2 * (1 + 1/6), 3.5
+        local R = far + body
+        local down, floor = free(mid, -UP, R * 2 + 10)
+        local up = free(mid, UP, R * 2 + 10)
+        local total = down + up
+        local h = math.clamp(down, math.min(R, total / 2), math.max(total - R, total / 2))
+        S.floorY = floor and (mid.Y - down) or nil
+        S.wantLift = h - down
+        S.wantTall = math.clamp((total / 2 - body) / far, 0.1, 1)
+        local c = mid + UP * S.wantLift
+        local side = R
+        for _, d in ipairs({ Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, 0, -1) }) do
+            side = math.min(side, (free(c, d, R)))
+        end
+        S.wantWide = math.clamp((side - body) / far, 0.25, 1)
+    end
+
+    -- ---------- spinning ----------
+    -- Full turns only: the way it spins changes as it comes round upright, so
+    -- it never snaps. st = { ang, rate, axis }, want = turns a second.
+    S.AXES = { X = Vector3.new(1, 0, 0), Y = Vector3.new(0, 1, 0), Z = Vector3.new(0, 0, 1) }
+    function S.spin(st, want, axis, dt)
+        if want <= 0 and st.ang == 0 then
+            st.rate = 0
+            return nil
+        end
+        st.rate = st.rate + (math.max(want, 1.5) - st.rate) * (1 - math.exp(-10 * dt))
+        if st.ang == 0 then st.axis = axis end
+        st.ang = st.ang + st.rate * 2 * math.pi * dt
+        if st.ang >= 2 * math.pi then
+            st.axis = axis
+            st.ang = (want > 0) and st.ang % (2 * math.pi) or 0
+            if want <= 0 then
+                st.rate = 0
+                return nil
+            end
+        end
+        return CFrame.fromAxisAngle(S.AXES[st.axis] or S.AXES.Y, st.ang)
+    end
+
+    -- facing the other one, leaning up or down at them
+    function S.facing(f, to, dt)
+        local flat = Vector3.new(to.X, 0, to.Z)
+        local m = to.Magnitude
+        if flat.Magnitude > 0.3 then f.flat = flat.Unit end
+        local pitch = (m > 0.3) and math.asin(math.clamp(to.Y / m, -1, 1)) * 0.7 or 0
+        local want = CFrame.lookAt(ZERO, f.flat or Vector3.new(0, 0, -1)) * CFrame.Angles(pitch, 0, 0)
+        f.face = f.face and f.face:Lerp(want, 1 - math.exp(-22 * dt)) or want
+        return f.face
+    end
+
+    -- ---------- the camera ----------
+    -- Your own way of looking, from far enough back to see both of you. Put
+    -- back first thing next frame, so turning it still works as usual.
+    function S.camera(dt, now, e, center)
+        local cam = Workspace.CurrentCamera
+        if not cam or not Air.duelCam or not Air.showMove or F.Face.cam or Boss.active or Cutscene.active then
+            S.camAt = nil
+            return
+        end
+        S.camAt = S.camAt and S.camAt:Lerp(center, 1 - math.exp(-7 * dt)) or center
+        local own = cam.CFrame
+        local R = Air.showSize / 2 * math.max(S.wide, S.tall) + 4
+        local back = math.clamp(R / math.tan(math.rad(cam.FieldOfView / 2)), 14, 160)
+        if not FNFCamera.enabled then
+            back = back * math.clamp((own.Position - cam.Focus.Position).Magnitude / 12.5, 0.6, 2.5)      -- your zoom still counts
+        end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = { S.folder, S.A.char, S.B.char }
+        pcall(function() params.RespectCanCollide = true end)
+        local away = -own.LookVector
+        local hit = Workspace:Raycast(S.camAt, away * back, params)
+        if hit then back = math.max((hit.Position - S.camAt).Magnitude - 1, 6) end
+        S.camBack = S.camBack and S.camBack + (back - S.camBack) * (1 - math.exp(-8 * dt)) or back
+        local goal = CFrame.new(S.camAt + away * S.camBack) * own.Rotation
+        if S.shake > 0.01 then
+            goal = goal * CFrame.new(math.sin(now * 91) * S.shake, math.sin(now * 77 + 1) * S.shake, 0)
+        end
+        S.camCF, S.cam = own, cam
+        cam.CFrame = (e >= 1) and goal or own:Lerp(goal, e)
+    end
+
+    -- the FNF camera moving after the show's camera did (see redraw): its spot
+    -- is kept for the next undo, and the show's stays on screen
+    function S.over(cf)
+        if not (S.on and S.camCF and S.cam) then return cf end
+        S.camCF = cf
+        return S.cam.CFrame
+    end
+
+    function S.undoCamera()
+        if S.camCF and S.cam then pcall(function() S.cam.CFrame = S.camCF end) end
+        S.camCF = nil
+    end
+
+    -- ---------- start / stop ----------
+    function S.start()
+        S.ending = nil
+        if S.on then return end
+        S.on, S.who = true, Air.foe
+        S.q = S.QUALITY[Air.quality] and Air.quality or "HIGH"
+        S.slowT, S.frame, S.w = 0, 1/60, 0
+        S.heat, S.shake, S.speed, S.strikes = 0, 0, 0, 0
+        S.mid, S.pass, S.way, S.resid, S.lockRing, S.bigT = nil, nil, nil, ZERO, 0, -10
+        S.lift, S.tall, S.wide = 0, 1, 1
+        S.wantLift, S.wantTall, S.wantWide, S.roomT, S.floorY = 0, 1, 1, 0, nil
+        S.camAt, S.camBack, S.camCF = nil, nil, nil
+        S.rings, S.sparkers, S.ball, S.light, S.flashT0 = {}, {}, nil, nil, nil
+        S.folder = F.own(Instance.new("Folder"))
+        S.folder.Name = "FNFSupreme"
+        S.folder.Parent = Workspace
+        S.conn = F.own(RunService.Stepped:Connect(S.restore))
+        RunService:BindToRenderStep("FNFSupremeUndo", Enum.RenderPriority.First.Value, S.undoCamera)
+        RunService:BindToRenderStep("FNFSupreme", Enum.RenderPriority.Last.Value, function(dt)
+            local ok, err = pcall(S.step, dt)
+            if not ok then
+                F.log("supreme show: " .. tostring(err))
+                Air.supreme = false          -- off until you turn it back on; the fight goes on
+                S.stop(true)
+                if Air.refreshUI then pcall(Air.refreshUI) end
+            end
+        end)
+    end
+
+    -- eases you back to your real spot first, unless now is true
+    function S.stop(now)
+        if not S.on then return end
+        if not now then
+            S.ending = S.ending or os.clock()
+            return
+        end
+        S.on, S.ending = false, nil
+        pcall(function() RunService:UnbindFromRenderStep("FNFSupreme") end)
+        pcall(function() RunService:UnbindFromRenderStep("FNFSupremeUndo") end)
+        if S.conn then
+            pcall(function() S.conn:Disconnect() end)
+            S.conn = nil
+        end
+        S.undoCamera()
+        for _, k in ipairs({ "A", "B" }) do
+            if S[k] then pcall(S.drop, S[k]) end
+            S[k] = nil
+        end
+        if S.folder then pcall(function() S.folder:Destroy() end) end
+        S.folder = nil
+        S.rings, S.sparkers, S.ball, S.light = {}, {}, nil, nil
+    end
+
+    -- can't keep up: one quality lower, until the next fight
+    function S.keepUp(realDt, dt)
+        S.frame = S.frame + (math.min(realDt, 0.2) - S.frame) * 0.05
+        S.slowT = (S.frame > 1/38) and S.slowT + dt or 0
+        if S.slowT < 2 or not S.LOWER[S.q] then return end
+        S.q, S.slowT = S.LOWER[S.q], 0
+        for _, k in ipairs({ "A", "B" }) do
+            local f = S[k]
+            for i = f and #f.ghosts or 0, S.QUALITY[S.q].ghosts + 1, -1 do
+                for _, p in ipairs(f.ghosts[i].parts) do p:Destroy() end
+                table.remove(f.ghosts, i)
+            end
+        end
+    end
+
+    -- ---------- every frame, right before it's drawn ----------
+    function S.step(realDt)
+        local dt = math.clamp(realDt, 1/480, 1/15)
+        local now = os.clock()
+        S.keepUp(realDt, dt)
+
+        local a = S.fighter("A", character)
+        local b = S.fighter("B", S.who and S.who.Character)
+        for _, r in ipairs(S.rings) do if r.live then S.growRing(r, now) end end
+        S.fadeFlash(now)
+        if a then S.fadeGhosts(a, now) end
+        if b then S.fadeGhosts(b, now) end
+        S.shake = S.shake * math.exp(-13 * dt)
+        S.heat = S.heat * math.exp(-0.8 * dt)
+
+        -- fade between where you really are and the show
+        local go = not S.ending and a and b
+            and (a.root.Position - b.root.Position).Magnitude < Air.fightDist * 2 + 40
+        S.w = math.clamp(S.w + (go and dt / 0.35 or -dt / 0.2), 0, 1)
+        if S.ending and (S.w <= 0 or not (a and b)) then
+            S.stop(true)
+            return
+        end
+        if not (a and b) then return end
+        local e = Air.showMove and S.w * S.w * (3 - 2 * S.w) or 0
+
+        local ra, rb = a.root.Position, b.root.Position
+        local mid = (ra + rb) / 2
+        if not S.mid or (S.mid - mid).Magnitude > 60 then S.mid = mid end
+        S.mid = S.mid:Lerp(mid, 1 - math.exp(-5 * dt))
+        S.room(now, S.mid)
+        local k = 1 - math.exp(-5 * dt)
+        S.lift = S.lift + (S.wantLift - S.lift) * k
+        S.tall = S.tall + (S.wantTall - S.tall) * k
+        S.wide = S.wide + (S.wantWide - S.wide) * k
+
+        local pa, pb, center = ra, rb, S.mid
+        if Air.showMove then
+            if not S.pass then S.nextPass(now, 0) end
+            local o, u = S.offset(S.pass, now)
+            local hit = u >= 1 and S.pass or nil
+            if hit then
+                S.way = o.Magnitude > 0.05 and o.Unit or S.pass.dir
+                S.nextPass(now, (hit.strong and 0.07 or 0.02) * (1 - 0.7 * S.hot()))
+                local from = S.offset(S.pass, now)
+                S.resid = S.resid + (o - from)
+                o = from
+            end
+            S.resid = S.resid * math.exp(-dt / (0.035 - 0.02 * S.hot()))
+            local off = o + S.resid
+            local near = Air.contact * 0.45
+            if off.Magnitude < near then        -- bursting off another way: round each other, not through
+                off = (off.Magnitude > 0.05 and off.Unit or S.pass.dir) * near
+            end
+            off = Vector3.new(off.X * S.wide, off.Y * S.tall, off.Z * S.wide)
+            local s = Air.showSize / 24
+            center = S.mid + UP * S.lift + Vector3.new(math.sin(now * 0.9) * 3 * S.wide,
+                math.sin(now * 1.3) * 2 * S.tall, math.cos(now * 0.7) * 3 * S.wide) * s
+            -- locked together, or the moment of the hit: shaking
+            if S.pass.kind == "LOCK" or now < S.pass.t0 + S.pass.hold then
+                off = off + Vector3.new(math.sin(now * 83), math.sin(now * 97 + 2), math.sin(now * 71 + 4))
+                    * (0.3 * Air.shake / 60)
+                if S.pass.kind == "LOCK" and now - S.lockRing > 0.16 then
+                    S.lockRing = now
+                    S.ring(center, S.randomWay(), 6, Air.GOLD, now)
+                    S.sparks(center, 4)
+                end
+            end
+            pa, pb = ra:Lerp(center + off, e), rb:Lerp(center - off, e)
+            if hit and e > 0.5 then S.strike(now, (pa + pb) / 2, pa - pb, hit.strong) end
+        end
+
+        -- how they spin: faster with the notes, flips out of a clash, barrel
+        -- rolls on a fly-past, turning round and round in a sweep
+        local rate = Air.spin and Air.spinSpeed * (1.2 + S.hot()) or 0
+        local axis = "Y"
+        if S.pass and S.pass.kind ~= "SWEEP" then axis = (S.pass.kind == "CROSS") and "Z" or "X" end
+        local fast = 0
+        for i, f in ipairs({ a, b }) do
+            local pos, other = (i == 1) and pa or pb, (i == 1) and pb or pa
+            local rot = f.root.CFrame.Rotation
+            if e > 0 then
+                local show = S.facing(f, other - pos, dt)
+                local sp = S.spin(f.spin, rate, axis, dt)
+                if sp then show = show * sp end
+                rot = (e >= 1) and show or rot:Lerp(show, e)
+            end
+            local cf = CFrame.new(pos) * rot
+            local went = f.pos and (pos - f.pos).Magnitude or 0
+            f.pos = pos
+            fast = math.max(fast, went / dt)
+            f.travel = f.travel + went
+            if Air.showGhosts and f.travel > 3 and now - f.ghostT > 0.03 then
+                f.travel, f.ghostT = 0, now
+                S.leaveGhost(f, cf, now)
+            end
+            S.moveTrails(f, cf)
+            f.cf = cf
+            if e > 0 then S.draw(f, cf, now) end
+        end
+        S.speed = S.speed + (fast - S.speed) * 0.08
+        S.camera(dt, now, e, center)
+    end
 end
 
 -- ============================================================
@@ -20311,7 +21271,7 @@ function F.buildTab_Cam(pages)
         Ride.pingSource = (Ride.pingSource == "AVERAGE") and "MINE" or "AVERAGE"
         rdPingSrc.Text = "PING: " .. Ride.pingSource
         Ride.warnedOthers, Ride.lastPingT, Ride.pingMs = false, 0, 0   -- start fresh with the new source
-        F.notify(Ride.autoLead and "Saved, but LEAD: AUTO always uses your own ping"
+        F.notify(Ride.leadMode ~= "MANUAL" and "Saved, but only LEAD: MANUAL uses it"
             or Ride.pingSource == "AVERAGE" and "Using everyone's average ping (your own is usually more accurate)"
             or "Using your ping — the number that decides the gap", "info")
     end)
@@ -20354,7 +21314,7 @@ function F.buildRideExtras(pg, y)
     local title = F.makeLabel(pg, "RIDE — WHAT OTHER PLAYERS SEE", UDim2.new(0,8,0,y+6),
         UDim2.new(1,-16,0,20), Color3.fromRGB(120,220,255), Enum.TextXAlignment.Left, 12)
     title.Font = Enum.Font.GothamBold
-    local help = F.makeLabel(pg, "RIDE: SIT sits you down right where you are, STAND keeps you on your feet, SEAT goes over to a real seat on it. Others see you a round trip late while the object keeps moving, so you're sent ahead to where it will be. LEAD: AUTO sets how far from your ping. Ask someone how you look and press I LOOK BEHIND or I LOOK AHEAD until you're on it. GUESS is how the object's next moves are worked out: ROUTE learns a route it repeats, CURVE follows bends and braking, LINE goes straight on, AUTO picks.",
+    local help = F.makeLabel(pg, "RIDE: SIT sits you down right where you are, STAND keeps you on your feet, SEAT goes over to a real seat. LEAD: on objects that move by physics Roblox keeps you on them itself (NONE). On objects moved by a script others see you a round trip late, so you're sent ahead by your ping (PING). AUTO picks. If someone says you look behind or ahead, use the two buttons. GUESS is how a script-moved object's next moves are worked out: ROUTE learns a route, CURVE follows bends, LINE goes straight on, AUTO picks.",
         UDim2.new(0,8,0,y+26), UDim2.new(1,-16,0,78), Color3.fromRGB(130,130,150), Enum.TextXAlignment.Left, 9)
     help.TextWrapped = true
     help.TextYAlignment = Enum.TextYAlignment.Top
@@ -20423,21 +21383,31 @@ function F.buildRideExtras(pg, y)
     -- how far ahead you're sent
     local leadBtn = F.makeBtn(pg, "", UDim2.new(0, 8, 0, by + 64), UDim2.new(0,126,0,26),
         Color3.fromRGB(35,35,55), nil, 9)
+    local leads = { "AUTO", "NONE", "PING", "MANUAL" }
+    local leadSays = { AUTO = "AUTO: nothing on physics objects, your ping on script-moved ones",
+        NONE = "NONE: Roblox's own system keeps you on it, you aren't sent ahead",
+        PING = "PING: you're sent ahead by your ping", MANUAL = "MANUAL: PING LEAD STRENGTH and EXTRA LEAD set it" }
     local function paintLead()
-        leadBtn.Text = Ride.autoLead and "LEAD: AUTO" or "LEAD: MANUAL"
-        leadBtn.BackgroundColor3 = Ride.autoLead and Color3.fromRGB(60,190,120) or Color3.fromRGB(35,35,55)
+        leadBtn.Text = "LEAD: " .. Ride.leadMode
+        leadBtn.BackgroundColor3 = Ride.leadMode == "AUTO" and Color3.fromRGB(60,190,120) or Color3.fromRGB(70,120,255)
     end
     paintLead()
     leadBtn.MouseButton1Click:Connect(function()
-        Ride.autoLead = not Ride.autoLead
-        Ride.pingMs, Ride.lastPingT = 0, 0
-        if Ride.autoLead then Ride.trimMs = 0 end          -- back on AUTO starts your nudge over
+        Ride.leadMode = leads[(table.find(leads, Ride.leadMode) or 0) % #leads + 1]
+        Ride.pingMs, Ride.lastPingT, Ride.nativeOff, Ride.floorT = 0, 0, false, os.clock()
+        if Ride.leadMode == "AUTO" then Ride.trimMs = 0 end          -- back on AUTO starts your nudge over
         paintLead()
-        F.notify(Ride.autoLead and "AUTO: your ping sets how far ahead you're sent"
-            or "MANUAL: PING LEAD STRENGTH and EXTRA LEAD set it", "info")
+        F.notify(leadSays[Ride.leadMode], "info")
     end)
     local function nudge(ms)
-        Ride.autoLead = true
+        -- no lead to nudge where Roblox carries you; looking off there means it isn't working
+        if Ride.native or Ride.leadMode == "NONE" then
+            Ride.leadMode, Ride.trimMs = "PING", 0
+            paintLead()
+            F.notify("Changed to LEAD: PING. Ask again, then nudge from here", "info")
+            return
+        end
+        if Ride.leadMode == "MANUAL" then Ride.leadMode = "PING" end
         Ride.trimMs = math.clamp(Ride.trimMs + ms, -150, 300)
         paintLead()
         F.notify(string.format("%s (%+d ms)", ms > 0 and "Sent further ahead" or "Sent less far ahead", Ride.trimMs), "info")
@@ -20501,13 +21471,20 @@ function F.buildRideExtras(pg, y)
                 else
                     lines[2] = "guess: " .. Ride.guess
                 end
-                if Ride.showView then
+                if Ride.showView and not Ride.native then
                     lines[#lines + 1] = string.format("their view: about %.1f studs from where you mean to be (the glowing ghost), for a delay of %d ms",
                         Ride.viewGap, math.floor(Ride.trueLag() * 1000 + 0.5))
                 end
-                if Ride.kind ~= "YOU" and Ride.pingComp then
-                    lines[#lines + 1] = Ride.autoLead
-                        and string.format("lead: AUTO, your ping + %d ms, your nudge %+d ms", Ride.interpMs, Ride.trimMs)
+                if Ride.native then
+                    lines[2] = "lead: NONE, Roblox keeps you on it (" .. (Ride.grounded
+                        and ((function()
+                            local h = character and character:FindFirstChildOfClass("Humanoid")
+                            return h and h.FloorMaterial ~= Enum.Material.Air
+                        end)() and "it feels you standing there" or "it does NOT feel you standing there")
+                        or "jumping") .. ")"
+                elseif Ride.kind ~= "YOU" and Ride.pingComp then
+                    lines[#lines + 1] = Ride.leadMode ~= "MANUAL"
+                        and string.format("lead: PING, your ping + %d ms, your nudge %+d ms", Ride.interpMs, Ride.trimMs)
                         or "lead: MANUAL, from the two sliders"
                 end
                 lines[#lines + 1] = string.format("your own screen: the object moves %.1f studs after you're placed on it", Ride.lateGap)
@@ -20854,8 +21831,8 @@ function F.buildAirSection(pg, y)
         l.Font = Enum.Font.GothamBold
         y = y + 22
     end
-    note("A fight in the air with who you fly with (FLY WITH, else your FNF opponent). Nobody takes damage. Each pose dashes you at them: reach them and your hit lands, and you bounce back out. A dash that can't reach them knocks you back. If they hit a pose the moment you reach them, it's a CLASH and you vibrate in the air. AUTO CRUISE carries the fight across the sky. Nothing pops up on your screen: it's all shown here.", 78)
-    note("EVERYONE SEES your dashes, bounces, knockbacks, vibrating and cruising (40 studs a second at most, all of it together). ONLY YOU SEE the afterimages, speed lines, view widen, flashes and camera kicks. They dash, vibrate and cruise too only if they run this.", 56)
+    note("A fight in the air with who you fly with (FLY WITH, else your FNF opponent). Nobody takes damage. Each pose dashes you at them: reach them and your hit lands, and you bounce back out. A dash that can't reach them knocks you back. If they hit a pose the moment you reach them, it's a CLASH and you vibrate in the air. AUTO CRUISE carries the fight across the sky. No text pops up on your screen: it's all shown here.", 78)
+    note("EVERYONE SEES your real character: dashes, spirals, spins, bounces, knockbacks, vibrating and cruising (40 studs a second at most, all of it together). ONLY YOU SEE the SUPREME SHOW: the two of you at full speed, trails, afterimages, rings, sparks, flashes and the camera. They move too only if they run this.", 64)
 
     local fightBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,388,0,32), C(35,35,55), nil, 11)
     fightBtn.MouseButton1Click:Connect(function() Air.toggle() end)
@@ -20883,6 +21860,8 @@ function F.buildAirSection(pg, y)
             local ph = PHASE[Air.phase] or Air.phase
             if Air.phase == "SPACE" then
                 ph = Air.backing and "bouncing back: a pose dashes you in again" or "ready: hit a pose to dash at them"
+            elseif Air.phase == "DASH" and Air.auto then
+                ph = "AUTO LOOP: in on the beat"
             end
             lines[1].Text = (Air.foe and Air.foe.DisplayName or "") .. "  |  " .. ph
             lines[1].TextColor3 = (Air.phase == "DASH" or Air.phase == "IMPACT") and C(80,200,255)
@@ -20890,8 +21869,13 @@ function F.buildAirSection(pg, y)
             local fr, me = Air.foeRoot(), Fly.root
             local d = (fr and me and me.Parent) and (fr.Position - me.Position).Magnitude or 0
             local spd = (me and me.Parent) and me.AssemblyLinearVelocity.Magnitude or 0
-            lines[2].Text = string.format("%.1f studs apart  ·  you move %.0f studs/s  ·  %s", d, spd,
-                (Air.cruise and Air.cruiseSpeed > 0) and string.format("cruising %.0f studs/s", Air.cruiseSpeed) or "not cruising")
+            if Air.show.on and Air.showMove then
+                lines[2].Text = string.format("really: %.1f studs apart, %.0f studs/s  ·  on your screen: %.0f studs/s, quality %s",
+                    d, spd, Air.show.speed or 0, Air.show.q or Air.quality)
+            else
+                lines[2].Text = string.format("%.1f studs apart  ·  you move %.0f studs/s  ·  %s", d, spd,
+                    (Air.cruise and Air.cruiseSpeed > 0) and string.format("cruising %.0f studs/s", Air.cruiseSpeed) or "not cruising")
+            end
             lines[2].TextColor3 = C(160,160,180)
             lines[3].Text = counts
             lines[3].TextColor3 = C(160,160,180)
@@ -20938,6 +21922,36 @@ function F.buildAirSection(pg, y)
         end, { limit = Air.HARD[key] })
         y = y + 44
     end
+
+    head("SUPREME SHOW (only you see it)", Color3.new(1, 1, 1))
+    toggle(8, 388, "supreme", "SUPREME SHOW: ON (the fight at full speed on your screen)", "SUPREME SHOW: OFF (you see the real fight)")
+    y = y + 30
+    toggle(8, 190, "showMove", "FULL SPEED: ON", "FULL SPEED: OFF (real spots)")
+    toggle(206, 190, "duelCam", "FIGHT CAMERA: ON", "FIGHT CAMERA: OFF")
+    y = y + 30
+    toggle(8, 124, "showTrails", "TRAILS: ON", "TRAILS: OFF")
+    toggle(140, 124, "showGhosts", "AFTERIMAGES: ON", "AFTERIMAGES: OFF")
+    toggle(272, 124, "showRings", "RINGS + SPARKS: ON", "RINGS + SPARKS: OFF")
+    y = y + 30
+    local qBtn = F.makeBtn(pg, "QUALITY: " .. Air.quality, UDim2.new(0,8,0,y), UDim2.new(0,388,0,26), C(35,35,55), nil, 9)
+    qBtn.MouseButton1Click:Connect(function()
+        Air.quality = Air.show.NEXT[Air.quality] or "HIGH"
+        qBtn.Text = "QUALITY: " .. Air.quality
+        if Air.show.on then Air.show.stop(true) end          -- starts again by itself with the new one
+    end)
+    y = y + 32
+    slider("showRate", "CLASHES A BEAT", "%.1f")
+    slider("showSize", "HOW FAR APART YOU FLY (studs)", "%.0f")
+    note("It runs on your BPM setting and your notes pull it into time. Every note, yours or theirs, sets off a clash; fast notes double it; holding one turns it into a long sweep. It's drawn round the spot between you, up off the floor, so you're not really where you see yourself: turn FULL SPEED off to see your real spots. FIGHT CAMERA takes over from the FNF camera while you fight; turn it with your mouse as usual. QUALITY drops by itself if your frame rate can't keep up. FLASHES (further down) are never more than about three a second.", 92)
+
+    head("YOUR REAL MOVES (everyone sees)", C(80,200,255))
+    toggle(8, 388, "loop", "AUTO LOOP: ON (dashes you in on every beat)", "AUTO LOOP: OFF (only your poses dash you in)")
+    y = y + 30
+    toggle(8, 190, "spiral", "SPIRAL: ON", "SPIRAL: OFF")
+    toggle(206, 190, "spin", "SPIN: ON", "SPIN: OFF")
+    y = y + 30
+    slider("spiralSpeed", "SPIRAL SPEED (studs/s)", "%.0f")
+    slider("spinSpeed",   "SPIN SPEED (turns a second)", "%.1f")
 
     head("AUTO CRUISE", C(80,200,255))
     toggle(8, 388, "cruise", "AUTO CRUISE: ON (the fight travels through the air)", "AUTO CRUISE: OFF (you fight in one place)")
@@ -23314,6 +24328,7 @@ function F.teardown()
     pcall(function() if Fall.on then Fall.stop() end end)
     pcall(Fall.unbindShake)
     pcall(function() Air.stop(); Air.unbindFoe(); Air.stopAnims(0) end)
+    pcall(function() Air.show.stop(true) end)
     pcall(function() Fly.tugStop(); Fly.tugUnbind() end)
     pcall(function() Copy.npcStop() end)
     pcall(function() Copy.setTarget(nil) end)
