@@ -33,6 +33,25 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.15.0
+      * AERIAL FIGHT looks right to other players. In v7.14.0 they saw you
+        jerk back and forth in a small circle, spinning: they only get your
+        spot about 20 times a second, far too few for that.
+      * ACROSS THE MAP (the new default): your real character flies one
+        long smooth path instead. It swoops past them, sweeps out across
+        the map, banks round and comes back another way, head first, with
+        a roll on your poses now and then. It climbs over buildings and
+        stays over the map. When both of you run it, the whole fight
+        travels. HOW FAR ACROSS sets how far.
+      * DIVES: it climbs as it sweeps out, then drops on them as fast as
+        anything falls (up to 140 studs a second) and pulls out right past
+        them. Across and up stay at 40 studs a second at most.
+      * The show on your screen is faster: 3 clashes a beat and more room,
+        unless you'd set your own.
+      * Fixed: CLASHES A BEAT above 2 made no difference at most song speeds.
+      * On your screen the full-speed fight flies across the map with you.
+      * CLOSE UP is v7.14.0's way, if you want it back.
+
     v7.14.0
       * AERIAL FIGHT goes SUPREME (FLY tab). On your screen the two of you
         fight at full speed with no limit: spiralling round each other,
@@ -540,7 +559,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.14.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.15.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -812,6 +831,9 @@ local Air = {
     hitAnim     = "",       -- "" = your character's own fall animation
 
     -- your real moves (everyone sees)
+    roam        = true,     -- ACROSS THE MAP; off is CLOSE UP: AUTO LOOP, SPIRAL, SPIN and the dashes
+    roamSize    = 100,      -- studs out past them each sweep goes
+    roamSpeed   = 40,       -- studs/s (40 at most)
     loop        = true,     -- AUTO LOOP: dashes you in on every beat without a pose
     spiral      = true,     -- SPIRAL: you circle them up, down and around
     spiralSpeed = 28,       -- studs/s
@@ -821,14 +843,15 @@ local Air = {
     supreme     = true,
     showMove    = true,     -- the two of you drawn flying at full speed
     showTrails  = true, showGhosts = true, showRings = true, duelCam = true,
-    showSize    = 24,       -- studs apart they fly, at most
-    showRate    = 2,        -- clashes a beat
+    showSize    = 32,       -- studs apart they fly, at most
+    showRate    = 3,        -- clashes a beat
     quality     = "HIGH",
 
     -- live
     show = { on = false },
     beat = 0, loopBeat = -1, auto = false, held = {}, spinSt = { ang = 0, rate = 0, axis = "Y" },
     floorT = 0, floorNear = false,
+    fly = nil, roamFrom = nil, theyFly = false, foeSpeed = 0,
     on = false, phase = "OFF", phaseT = 0, foe = nil, foeConn = nil, foeCharConn = nil, gen = 0,
     arrive = nil, press = nil, theirs = {}, backing = false, knockDir = nil, knockLeft = 0,
     tilt = 0, tiltKick = 0, jit = Vector3.new(0, 0, 0), shakeT0 = 0, shakeUntil = 0,
@@ -5983,7 +6006,7 @@ function Fly.stop(reason)
     if root and root.Parent then
         pcall(function()
             -- stand up straight again (mid-spin: the way you were facing, not the way you're turned)
-            local look = (Air.spinSt.ang ~= 0) and Fly.rot.LookVector or root.CFrame.LookVector
+            local look = (Air.spinSt.ang ~= 0 or quiet) and Fly.rot.LookVector or root.CFrame.LookVector
             local flat = Vector3.new(look.X, 0, look.Z)
             if flat.Magnitude > 1e-3 then root.CFrame = CFrame.lookAt(root.Position, root.Position + flat) end
             root.AssemblyAngularVelocity = Fly.ZERO
@@ -6047,7 +6070,7 @@ function Fly.step(dt)
     end
     if move.Magnitude > 1 then move = move.Unit end
     local stepV = move * math.clamp(Fly.speed, 2, 40) * dt + airMove + tugMove
-    if stepV.Magnitude > 40 * dt then stepV = stepV.Unit * (40 * dt) end      -- never past 40 studs/s
+    stepV = Air.cap(stepV, dt)      -- never past 40 studs/s (but for falling, in a dive)
     Fly.home = Fly.home + stepV
 
     -- after a pose: back to your spot once every note is let go
@@ -6084,8 +6107,11 @@ function Fly.step(dt)
     -- so you go at exactly their speed instead of overshooting it a little
     local busy = Air.on or Fly.tug.on
     local vel = (busy and (err - (Fly.pos - prev)) or err) * 10 + ff
-    local cap = busy and 40 or 80
-    if vel.Magnitude > cap then vel = vel.Unit * cap end
+    if busy then
+        vel = Air.cap(vel, 1)
+    elseif vel.Magnitude > 80 then
+        vel = vel.Unit * 80
+    end
     lv.VectorVelocity = vel
 
     -- face the way the layout says, leaning into your moves
@@ -6102,6 +6128,10 @@ function Fly.step(dt)
     if Air.tilt ~= 0 then rot = rot * CFrame.Angles(Air.tilt, 0, 0) end   -- into a dash, thrown back by a bounce
     local turn = Air.turn(dt)
     if turn then rot = rot * turn end                                     -- AERIAL FIGHT: SPIN
+    if Air.on and Air.roam then                                           -- ACROSS THE MAP: along your flight
+        local flying, level = Air.roamRot(dt)
+        if flying then rot, Fly.rot = flying, level end
+    end
     Air.vibrate(root, rot, dt, now)        -- root.CFrame: shaking in a clash, else just turned
     Air.show.redraw()                      -- turned after the show drew you: drawn again where it had you
     root.AssemblyAngularVelocity = Fly.ZERO
@@ -6140,13 +6170,14 @@ Air.LIMITS = {
     knock = { 0, 6 }, clashTime = { 0.3, 3 }, shake = { 0, 100 },
     chargeSpeed = { 10, 40 }, backSpeed = { 5, 40 }, knockSpeed = { 10, 40 },
     cruiseSpeed = { 0, 30 }, cruiseTurn = { 0, 30 },
+    roamSize = { 30, 300 }, roamSpeed = { 15, 40 },
     spiralSpeed = { 0, 40 }, spinSpeed = { 0.5, 4 }, showSize = { 8, 60 }, showRate = { 0.5, 4 },
 }
-Air.FLAGS = { "cruise", "flashes", "camKick", "dashFx", "loop", "spiral", "spin",
+Air.FLAGS = { "cruise", "flashes", "camKick", "dashFx", "roam", "loop", "spiral", "spin",
     "supreme", "showMove", "showTrails", "showGhosts", "showRings", "duelCam" }
 -- typed past the slider: these keep limits (speeds, 40 at most)
 Air.HARD = { chargeSpeed = true, backSpeed = true, knockSpeed = true, cruiseSpeed = { 0, 40 },
-    spiralSpeed = true, spinSpeed = true, showSize = { 6, 120 }, showRate = { 0.25, 8 } }
+    roamSize = { 30, 600 }, roamSpeed = true, spiralSpeed = true, spinSpeed = true, showSize = { 6, 120 }, showRate = { 0.25, 8 } }
 
 -- a 0 to 100 aerial fight count for each player, forgotten when they leave.
 -- (fields on Air, not new locals: the main chunk is near Luau's 200)
@@ -6183,6 +6214,11 @@ function Air.loadData(d)
     -- a save from before v7.11.0 (it has TIME BETWEEN CHARGES) with the old
     -- default back-off speed takes the new default
     if d.gap ~= nil and tonumber(d.backSpeed) == 20 then Air.backSpeed = 40 end
+    -- the show's defaults from before v7.15.0, the same way
+    if d.roam == nil then
+        if tonumber(d.showRate) == 2 then Air.showRate = 3 end
+        if tonumber(d.showSize) == 24 then Air.showSize = 32 end
+    end
 end
 
 function Air.foeRoot()
@@ -6544,9 +6580,330 @@ end
 -- The turn you're in right now, or nil when you're upright. Barrel rolls on a
 -- dash, flips on the way out, round and round in between.
 function Air.turn(dt)
-    local want = (Air.on and Air.spin) and math.min(Air.spinSpeed * (Air.phase == "DASH" and 1.3 or 1), 4) or 0
+    local want = (Air.on and Air.spin and not Air.roam) and math.min(Air.spinSpeed * (Air.phase == "DASH" and 1.3 or 1), 4) or 0
     local axis = (Air.phase == "DASH") and "Z" or ((Air.phase == "SPACE" and Air.backing) and "X" or "Y")
     return Air.show.spin(Air.spinSt, want, axis, dt)
+end
+
+-- ---------- ACROSS THE MAP ----------
+-- Your real flight, made for how other players see it. They get your spot
+-- about 20 times a second, so hopping about close up looks broken to them;
+-- one long smooth flight looks right. You swoop past them, sweep out across
+-- the map, bank round and come back past them another way, never stopping.
+-- Your poses: one while you're well out turns you back for them, one as you
+-- pass them is your hit, and theirs at the same time makes it a CLASH.
+-- It climbs over what's in the way and keeps over the map.
+-- Across and up it's 40 studs a second like the rest. Down it's a DIVE: from
+-- up high you drop on them as fast as anything falls, and pull out right by
+-- them. That's the fastest part of it, and everyone sees it.
+Air.DIVE, Air.PULL = 140, 420          -- studs/s down at most, studs/s/s pulling out
+
+-- v, held to the limits: 40 studs a second in all, or in a dive 40 across and
+-- DIVE down. dt is 1 for a speed, the frame's time for a step.
+function Air.cap(v, dt)
+    local f = Air.fly
+    if Air.on and Air.roam and f and f.diving and v.Y < 0 then
+        local flat = Vector3.new(v.X, 0, v.Z)
+        if flat.Magnitude > Air.MAX * dt then flat = flat.Unit * (Air.MAX * dt) end
+        return flat + Air.UP * math.max(v.Y, -Air.DIVE * dt)
+    end
+    return (v.Magnitude > Air.MAX * dt) and v.Unit * (Air.MAX * dt) or v
+end
+
+Air.RING = {}
+for i = 0, 7 do
+    Air.RING[i + 1] = Vector3.new(math.cos(i * math.pi / 4), 0, math.sin(i * math.pi / 4))
+end
+
+function Air.ray(from, to)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local skip = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then table.insert(skip, plr.Character) end
+    end
+    if Air.show.folder then table.insert(skip, Air.show.folder) end
+    params.FilterDescendantsInstances = skip
+    pcall(function() params.RespectCanCollide = true end)
+    local hit = Workspace:Raycast(from, to, params)
+    return hit and (hit.Position - from).Magnitude or nil
+end
+
+-- which way round (radians, left is more than 0) and how steep a direction is
+function Air.angles(v)
+    return math.atan2(v.X, v.Z), math.asin(math.clamp(v.Y / math.max(v.Magnitude, 1e-6), -1, 1))
+end
+
+-- Both of you flying it: you take turns being the one up high, swapping every
+-- 10 seconds on the clock you share.
+function Air.lowTurn()
+    local foe = Air.foe
+    if not (Air.theyFly and foe) then return false end
+    local first = (LocalPlayer and LocalPlayer.UserId or 0) < foe.UserId
+    return (math.floor(Air.serverNow() / 10) % 2 == 0) == first
+end
+
+-- Where to sweep out to: on past them, off to one side by a different amount
+-- each time, whichever of a few is clearest and still has map under it.
+function Air.pickWay(pos, foePos, dir)
+    local out = math.max(Air.roamSize, 20)
+    local flat = Vector3.new(dir.X, 0, dir.Z)
+    if flat.Magnitude < 0.1 then flat = Vector3.new(0, 0, -1) end
+    -- when both of you fly it, you both lean the same way round the map
+    -- (off the same clock), so the whole fight travels
+    local a = (Air.serverNow() * 0.05) % (2 * math.pi)
+    flat = flat.Unit + Vector3.new(math.cos(a), 0, math.sin(a)) * (Air.theyFly and 0.8 or 0)
+    if flat.Magnitude < 0.1 then flat = dir end
+    local best, bestScore
+    for i = 1, 8 do
+        local yaw = (math.random() - 0.5) * math.rad(130) * (i > 4 and 2 or 1)
+        local w = CFrame.fromAxisAngle(Air.UP, yaw) * Vector3.new(flat.X, 0, flat.Z).Unit
+        -- up high, to dive from: counted from the ground there, so two of you
+        -- flying never climb away on each other
+        local high = math.clamp(out * (0.35 + 0.25 * math.random()), 14, 70)
+        if Air.lowTurn() then high = high * 0.2 end                -- both flying: one stays low, the other dives
+        local to = foePos + w * out * (0.8 + 0.4 * math.random())
+        local over = Vector3.new(to.X, math.max(to.Y, pos.Y) + 60, to.Z)
+        local ground = Air.ray(over, Air.UP * -500)
+        local past = Air.ray(over + w * 25, Air.UP * -500)         -- room to turn round in, too
+        to = Vector3.new(to.X, ground and over.Y - ground + 3 + high or math.min(foePos.Y, (Air.roamFrom or pos).Y) + high, to.Z)
+        local way = to - pos
+        local free = Air.ray(pos, way)
+        local score = (free or way.Magnitude) / out - math.abs(yaw) * 0.1
+        if not ground then score = score - 3 elseif not past then score = score - 1.5 end       -- off the map, or right at the edge
+        if Air.roamFrom and (to - Air.roamFrom).Magnitude > out * 5 then score = score - 1 end
+        if free then to = pos + way.Unit * math.max(free - 8, 4) end
+        if not bestScore or score > bestScore then best, bestScore = to, score end
+    end
+    return best
+end
+
+function Air.roamReset()
+    Air.fly = { leg = "IN", legT = os.clock(), speed = 0, turn = 0, bank = 0, side = 1,
+                rayT = 0, dodgeT = 0, slowT = 0, diving = false, vy = 0, rollT = -10, pressT = -10, hitT = -10, last = nil }
+    Air.roamFrom, Air.theyFly, Air.foeSpeed = nil, false, 0
+end
+
+-- they're close by right now: was that a hit, a clash, or just a pass?
+function Air.roamHit(now, pos, foePos, line)
+    local f = Air.fly
+    local mine = now - f.pressT <= 0.45
+    if not mine or now - f.hitT < 0.6 then return end
+    f.hitT, f.pressT = now, -10
+    local clash = false
+    for _, t in ipairs(Air.theirs) do
+        if now - t <= 0.45 + Air.window then clash = true end
+    end
+    Air.theirs = {}
+    local mid = (pos + foePos) / 2
+    if clash then
+        Air.stats.clashes = Air.stats.clashes + 1
+        Air.last = "CLASH: you both hit as you passed"
+        Air.show.lock(now, 0.4)
+    else
+        Air.stats.hits = Air.stats.hits + 1
+        Air.last = "hit as you passed"
+    end
+    Air.flash(mid, clash and Air.GOLD or Color3.new(1, 1, 1), clash and 6 or 3)
+    if not Air.show.on then Air.screenFlash(now) end
+    if Air.show.on and not Air.showMove then Air.show.strike(now, mid, line, true) end
+    Air.kick(Air.press and Air.press.dir)
+end
+
+-- how far your spot moves this frame
+function Air.roamStep(dt, now, fr, home)
+    if Air.phase ~= "ROAM" then
+        Air.setPhase("ROAM", now)
+        Air.roamReset()
+    end
+    local f = Air.fly
+    local root = Fly.root
+    local foePos = fr.Position
+    local to = foePos - home
+    local d = to.Magnitude
+    Air.roamFrom = Air.roamFrom or home
+    if not f.dir then
+        local flat = Vector3.new(to.X, 0, to.Z)
+        f.dir = ((flat.Magnitude > 0.5 and flat.Unit or Fly.rot.LookVector) + Air.UP * 0.6).Unit
+        f.head, f.climb = Air.angles(f.dir)
+        f.leg = (d > 25) and "IN" or "OUT"
+        f.way = Air.pickWay(home, foePos, f.dir)
+    end
+
+    -- are they flying too? (well past a walk, for a while)
+    Air.foeSpeed = Air.foeSpeed + (math.min(fr.AssemblyLinearVelocity.Magnitude, 60) - Air.foeSpeed) * (1 - math.exp(-dt))
+    Air.theyFly = Air.foeSpeed > 26
+
+    local top = math.min(Air.roamSpeed, Air.MAX)
+    f.speed = f.speed + (top - f.speed) * (1 - math.exp(-2.5 * dt))
+    local round = math.clamp(Air.roamSize * 0.16, 8, 18)           -- how wide it turns
+
+    -- ---- where to ----
+    local goal
+    if f.leg == "IN" then
+        -- just past them, not through them
+        local flat = Vector3.new(to.X, 0, to.Z)
+        local side = (flat.Magnitude > 0.5) and flat.Unit:Cross(Air.UP) or Fly.rot.RightVector
+        goal = foePos + side * (Air.contact * f.side) + Air.UP * 2
+        if d < 12 then Air.roamHit(now, home, foePos, to) end
+        if d < Air.contact + 1.5 or (f.last and d > f.last and d < round + 6) or now - f.legT > 4 * Air.roamSize / top + 4 then
+            f.leg, f.legT, f.side = "OUT", now, -f.side
+            f.way = Air.pickWay(home, foePos, f.dir)
+        end
+    else
+        goal = f.way
+        if d < 14 then Air.roamHit(now, home, foePos, to) end
+        local left = (f.way - home).Magnitude
+        local called = f.pressT > f.legT and d > Air.roamSize * 0.6     -- a pose while you're well out: back for them,
+            and (home.Y - foePos.Y > 20 or f.way.Y - home.Y < 8)        -- once you're high enough to dive
+        if left < round * 1.2 or called or now - f.legT > 2.5 * Air.roamSize / top + 3 then
+            f.leg, f.legT = "IN", now
+        end
+    end
+    f.last = d
+
+    -- ---- the dive ----
+    -- Starts where a fall and a hard pull-out end right beside them.
+    local grav = math.clamp(Workspace.Gravity or 196.2, 60, 196.2)
+    local aim = goal - home
+    local flatAim = Vector3.new(aim.X, 0, aim.Z)
+    if f.leg == "IN" and not f.diving and aim.Y < -16 then
+        local v = math.min(math.sqrt(-aim.Y / (0.5 / grav + 0.5 / Air.PULL)), Air.DIVE)
+        local closing = (flatAim.Magnitude > 1) and -fr.AssemblyLinearVelocity:Dot(flatAim.Unit) or 0
+        local far = math.max(f.speed + math.clamp(closing, -40, 40), 5) * (v / grav + v / Air.PULL + math.max(-aim.Y - v * v * (0.5 / grav + 0.5 / Air.PULL), 0) / v)
+        local head = Air.angles(flatAim)
+        local off = math.abs((head - f.head + math.pi) % (2 * math.pi) - math.pi)
+        if flatAim.Magnitude <= far + 2 and off < 0.6 and not Air.ray(home, aim) then
+            f.diving, f.vy = true, math.min(f.dir.Y * f.speed, 0)
+            if Air.dashFx then
+                pcall(Air.speedLines)
+                Air.fovKick(Air.FX.fov, now)
+            end
+        end
+    end
+    if f.diving then
+        local drop = home.Y - goal.Y                                -- how far down still
+        if f.vy * f.vy / (2 * Air.PULL) >= drop - 2 + f.vy * dt then
+            f.vy = math.min(f.vy + Air.PULL * dt, 0)                -- pull out
+        else
+            f.vy = math.max(f.vy - grav * dt, -Air.DIVE)            -- fall
+        end
+        local head = Air.angles(flatAim.Magnitude > 4 and flatAim or f.dir)
+        local off = (head - f.head + math.pi) % (2 * math.pi) - math.pi
+        f.turn = f.turn + (math.clamp(off * 4, -1.5, 1.5) - f.turn) * (1 - math.exp(-7 * dt))
+        f.head = f.head + f.turn * dt
+        f.yaw = f.turn
+        local v = Vector3.new(math.sin(f.head) * f.speed, f.vy, math.cos(f.head) * f.speed)
+        f.dir = v.Unit
+        local _, climb = Air.angles(f.dir)
+        f.climb, f.lift = climb, 0
+        local blocked = root and f.vy < -30 and root.AssemblyLinearVelocity.Y > f.vy * 0.3 and now - f.diveT > 0.3
+        if (f.vy > -6 and now - f.diveT > 0.3) or blocked then
+            f.diving = false
+            f.climb = math.max(f.climb, -1.1)
+        end
+        return Air.cap(v * dt, dt)
+    end
+    f.diveT = now
+    -- coming in from up high: stay up there until it's time to dive
+    if f.leg == "IN" and aim.Y < -16 and flatAim.Magnitude > 8 then
+        goal = Vector3.new(goal.X, home.Y, goal.Z)
+    end
+
+    -- ---- what's in the way ----
+    if now >= f.rayT then
+        f.rayT = now + 0.1
+        -- three feelers, the middle and either side of you
+        local side = Vector3.new(f.dir.Z, 0, -f.dir.X)
+        side = (side.Magnitude > 0.05) and side.Unit * 2.5 or Fly.rot.RightVector * 2.5
+        local feel = f.dir * (top * 0.9)
+        local ahead = Air.ray(home, feel) or Air.ray(home + side, feel) or Air.ray(home - side, feel)
+        -- the map ends ahead (and there is one under them): back you come
+        if f.leg == "OUT" and now - f.legT > 0.5 and Air.ray(foePos + Air.UP * 2, Air.UP * -500)
+            and not Air.ray(home + Vector3.new(f.dir.X, 0, f.dir.Z) * (round * 1.6), Air.UP * -500) then
+            f.leg, f.legT = "IN", now
+        end
+        f.low = Air.ray(home, Air.UP * -7)
+        if ahead then
+            -- over it if there's room, else round the clearer side
+            local flat = Vector3.new(f.dir.X, 0, f.dir.Z)
+            flat = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(0, 0, -1)
+            side = flat:Cross(Air.UP)
+            local pick, far
+            for _, w in ipairs({ flat + Air.UP, flat * 0.3 + Air.UP, flat + side, flat - side, side, -side, -flat }) do
+                w = w.Unit
+                local free = Air.ray(home, w * 45) or 45
+                if not far or free > far + 8 then pick, far = w, free end
+            end
+            f.dodge, f.dodgeT = pick, now + 0.35
+        end
+        -- held up by something for half a second: the clearest way out
+        local real = root and root.AssemblyLinearVelocity.Magnitude or 0
+        f.slowT = (f.speed > 15 and real < 8) and f.slowT + 0.1 or 0
+        if f.slowT > 0.5 then
+            f.slowT = 0
+            local pick, far
+            for _, w in ipairs(Air.RING) do
+                w = (w + Air.UP * 0.4).Unit
+                local free = Air.ray(home, w * Air.roamSize) or Air.roamSize
+                if not far or free > far then pick, far = w, free end
+            end
+            f.leg, f.legT = "OUT", now
+            f.way = home + pick * math.max(far - 6, 4)
+            f.dodge, f.dodgeT = pick, now + 0.5
+        end
+    end
+
+    local want = goal - home
+    want = (want.Magnitude > 0.1) and want.Unit or f.dir
+    if now < f.dodgeT then want = f.dodge end
+    if f.low and want.Y < 0 then want = Vector3.new(want.X, 0.15, want.Z).Unit end       -- level out over the ground
+
+    -- ---- turning ----
+    -- Round and up or down are turned apart from each other, so coming back
+    -- is always a banked turn, never over the top and upside down.
+    local head, climb = Air.angles(want)
+    local off = (head - f.head + math.pi) % (2 * math.pi) - math.pi
+    if math.abs(off) > 2.5 and math.abs(f.turn) > 0.2 then off = math.abs(off) * (f.turn > 0 and 1 or -1) end    -- keep going round the way you started
+    local dodging = now < f.dodgeT
+    local most = f.speed / round * (dodging and 1.6 or 1)
+    f.turn = f.turn + (math.clamp(off * 4, -most, most) - f.turn) * (1 - math.exp(-7 * dt))
+    f.head = f.head + f.turn * dt
+    local steep = dodging and 1.05 or 0.75
+    climb = math.clamp(climb, -steep, steep)
+    f.lift = (f.lift or 0) + (math.clamp((climb - f.climb) * 4, -1.8, 1.8) - (f.lift or 0)) * (1 - math.exp(-9 * dt))
+    f.climb = math.clamp(f.climb + f.lift * dt, -1.1, 1.1)
+    f.dir = Vector3.new(math.sin(f.head) * math.cos(f.climb), math.sin(f.climb), math.cos(f.head) * math.cos(f.climb))
+    f.yaw = f.turn
+    return f.dir * (f.speed * dt)
+end
+
+-- How you're turned: head first along your flight, banked into the turns,
+-- one full roll on a pose now and then (SPIN). Slow enough that 20 updates
+-- a second show all of it.
+Air.ROLL, Air.ROLL_GAP = 0.7, 1.6
+function Air.roamRot(dt)
+    local f = Air.fly
+    if not (f and f.dir) then return nil end
+    local now = os.clock()
+    local k = 1 - math.exp(-5 * dt)
+    f.bank = f.bank + (math.clamp((f.yaw or 0) * 0.4, -0.9, 0.9) - f.bank) * k
+    local lean = -0.95 * math.clamp(f.speed / 40, 0, 1)
+    f.lean = (f.lean or 0) + (lean - (f.lean or 0)) * k
+    local base = CFrame.lookAt(Air.ZERO, f.dir) * CFrame.Angles(0, 0, f.bank)
+    local roll = (now - f.rollT) / Air.ROLL
+    local rot = base
+    if roll < 1 then rot = rot * CFrame.Angles(0, 0, roll * roll * (3 - 2 * roll) * 2 * math.pi * f.rollWay) end
+    return rot * CFrame.Angles(f.lean, 0, 0), base * CFrame.Angles(f.lean, 0, 0)
+end
+
+function Air.roamPress(now)
+    local f = Air.fly
+    if not f then return end
+    f.pressT = now
+    if Air.spin and now - f.rollT > Air.ROLL_GAP then
+        f.rollT, f.rollWay = now, (math.random() < 0.5) and 1 or -1
+    end
 end
 
 -- ---------- their poses ----------
@@ -6609,6 +6966,11 @@ function Air.onPress(dir)
     Air.held[dir] = now
     Air.pullBeat()
     Air.show.note(now)                 -- on your screen every note sets off a clash
+    if Air.roam then
+        Air.press = { t = now, dir = dir }
+        Air.roamPress(now)
+        return
+    end
     if Air.phase == "DASH" and Air.auto then
         Air.auto, Air.press = false, { t = now, dir = dir }      -- AUTO LOOP's dash: yours now
         return
@@ -6721,6 +7083,11 @@ function Air.step(dt, now)
         if not Air.show.on or Air.show.ending then Air.show.start() end
     elseif Air.show.on then
         Air.show.stop()
+    end
+    if Air.roam then return Air.roamStep(dt, now, fr, home) end
+    if Air.phase == "ROAM" then                -- switched to CLOSE UP mid-fight
+        Air.setPhase("SPACE", now)
+        Air.backing = true
     end
     if Air.loop and Air.phase == "SPACE" and not Air.backing and d <= Air.fightDist * 1.5
         and math.floor(Air.beat) > Air.loopBeat then
@@ -7353,7 +7720,7 @@ do
         local per = 60 / Air.bpm() / rate
         local n = math.floor(Air.beat * rate + 0.35) + 1
         local dur = (n - Air.beat * rate) * per
-        while dur < 0.16 do n, dur = n + 1, dur + per end
+        while dur < 0.1 do n, dur = n + 1, dur + per end
         local kind = (math.random() < 0.4) and "CROSS" or "SPIRAL"
         for _, t in pairs(Air.held) do
             if now - t > 0.4 then kind = "SWEEP" end
@@ -7416,7 +7783,8 @@ do
         local far, body = Air.showSize / 2 * (1 + 1/6), 3.5
         local R = far + body
         local down, floor = free(mid, -UP, R * 2 + 10)
-        local up = free(mid, UP, R * 2 + 10)
+        local up, roof = free(mid, UP, R * 2 + 10)
+        S.roofY = roof and (mid.Y + up) or nil
         local total = down + up
         local h = math.clamp(down, math.min(R, total / 2), math.max(total - R, total / 2))
         S.floorY = floor and (mid.Y - down) or nil
@@ -7520,7 +7888,7 @@ do
         S.mid, S.pass, S.way, S.resid, S.lockRing, S.bigT = nil, nil, nil, ZERO, 0, -10
         S.lift, S.tall, S.wide = 0, 1, 1
         S.wantLift, S.wantTall, S.wantWide, S.roomT, S.floorY = 0, 1, 1, 0, nil
-        S.camAt, S.camBack, S.camCF = nil, nil, nil
+        S.camAt, S.camBack, S.camCF, S.was = nil, nil, nil, nil
         S.rings, S.sparkers, S.ball, S.light, S.flashT0 = {}, {}, nil, nil, nil
         S.folder = F.own(Instance.new("Folder"))
         S.folder.Name = "FNFSupreme"
@@ -7594,7 +7962,7 @@ do
 
         -- fade between where you really are and the show
         local go = not S.ending and a and b
-            and (a.root.Position - b.root.Position).Magnitude < Air.fightDist * 2 + 40
+            and (Air.roam or (a.root.Position - b.root.Position).Magnitude < Air.fightDist * 2 + 40)
         S.w = math.clamp(S.w + (go and dt / 0.35 or -dt / 0.2), 0, 1)
         if S.ending and (S.w <= 0 or not (a and b)) then
             S.stop(true)
@@ -7604,8 +7972,13 @@ do
         local e = Air.showMove and S.w * S.w * (3 - 2 * S.w) or 0
 
         local ra, rb = a.root.Position, b.root.Position
-        local mid = (ra + rb) / 2
+        local mid = Air.roam and ra or (ra + rb) / 2          -- ACROSS THE MAP: the fight flies with you
         if not S.mid or (S.mid - mid).Magnitude > 60 then S.mid = mid end
+        if Air.roam and S.was and (ra - S.was).Magnitude < 20 then
+            S.mid = S.mid + (ra - S.was)                      -- right along with you, dives and all
+            if S.camAt then S.camAt = S.camAt + (ra - S.was) end
+        end
+        S.was = ra
         S.mid = S.mid:Lerp(mid, 1 - math.exp(-5 * dt))
         S.room(now, S.mid)
         local k = 1 - math.exp(-5 * dt)
@@ -7627,7 +8000,7 @@ do
             end
             S.resid = S.resid * math.exp(-dt / (0.035 - 0.02 * S.hot()))
             local off = o + S.resid
-            local near = Air.contact * 0.45
+            local near = Air.contact * 0.55
             if off.Magnitude < near then        -- bursting off another way: round each other, not through
                 off = (off.Magnitude > 0.05 and off.Unit or S.pass.dir) * near
             end
@@ -7646,6 +8019,13 @@ do
                 end
             end
             pa, pb = ra:Lerp(center + off, e), rb:Lerp(center - off, e)
+            if S.floorY and S.roofY and S.roofY - S.floorY > 7 then
+                local function fit(p)
+                    local y = math.clamp(p.Y, S.floorY + 2.8, S.roofY - 2.8)
+                    return Vector3.new(p.X, p.Y + math.clamp(y - p.Y, -1.5, 1.5), p.Z)
+                end
+                pa, pb = fit(pa), fit(pb)
+            end
             if hit and e > 0.5 then S.strike(now, (pa + pb) / 2, pa - pb, hit.strong) end
         end
 
@@ -21858,6 +22238,11 @@ function F.buildAirSection(pg, y)
         if Air.last ~= "" then counts = counts .. "  |  last: " .. Air.last end
         if Air.on then
             local ph = PHASE[Air.phase] or Air.phase
+            if Air.phase == "ROAM" then
+                local f = Air.fly
+                ph = (f and f.diving) and "DIVING on them" or (f and f.leg == "IN") and "coming in: a pose as you pass them hits"
+                    or "sweeping across the map"
+            end
             if Air.phase == "SPACE" then
                 ph = Air.backing and "bouncing back: a pose dashes you in again" or "ready: hit a pose to dash at them"
             elseif Air.phase == "DASH" and Air.auto then
@@ -21945,6 +22330,12 @@ function F.buildAirSection(pg, y)
     note("It runs on your BPM setting and your notes pull it into time. Every note, yours or theirs, sets off a clash; fast notes double it; holding one turns it into a long sweep. It's drawn round the spot between you, up off the floor, so you're not really where you see yourself: turn FULL SPEED off to see your real spots. FIGHT CAMERA takes over from the FNF camera while you fight; turn it with your mouse as usual. QUALITY drops by itself if your frame rate can't keep up. FLASHES (further down) are never more than about three a second.", 92)
 
     head("YOUR REAL MOVES (everyone sees)", C(80,200,255))
+    toggle(8, 388, "roam", "ACROSS THE MAP: ON (long smooth sweeps past them)", "CLOSE UP: dashes and spins round them (looks jerky to others)")
+    y = y + 30
+    slider("roamSize",  "HOW FAR ACROSS (studs past them)", "%.0f")
+    slider("roamSpeed", "FLYING SPEED (studs/s)", "%.0f")
+    note("This is what other players see. You sweep out and up across the map, bank round, then dive on them at falling speed and pull out right past them. Across and up it's 40 studs a second at most. A pose while you're well out turns you back; a pose as you pass them is your hit, and theirs at the same moment makes it a CLASH. They only fly across the map with you if they run this too. SPIN: OFF stops the rolls.", 78)
+    head("CLOSE UP ONLY", C(80,200,255))
     toggle(8, 388, "loop", "AUTO LOOP: ON (dashes you in on every beat)", "AUTO LOOP: OFF (only your poses dash you in)")
     y = y + 30
     toggle(8, 190, "spiral", "SPIRAL: ON", "SPIRAL: OFF")
