@@ -33,6 +33,23 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.18.0
+      * FALL SPEED goes up to 500 mph (it was 200) and the AERIAL FIGHT
+        speeds up to 500 studs/s, in Roblox Studio and in games your
+        account (or a group you own) made. Everywhere else they stay at
+        200 mph and 40 studs/s.
+      * Built for it: faster falls slow down before the void, the flight
+        really reaches the speed you set, and it turns wider when fast.
+
+    v7.17.0
+      * STUDIO HIGH SPEED: the GUI exposes a 500 studs/s development cap
+        only in Roblox Studio. Published/live sessions remain capped at 40.
+
+    v7.16.0
+      * CROSS-SWEEP FLIGHT: the route alternates broad diagonal lanes
+        around the target, creating repeated crossing passes. Acceleration
+        reaches the selected flight speed sooner; the movement cap stays.
+
     v7.15.0
       * AERIAL FIGHT looks right to other players. In v7.14.0 they saw you
         jerk back and forth in a small circle, spinning: they only get your
@@ -559,7 +576,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.15.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.18.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -864,7 +881,7 @@ local Air = {
 -- ============================================================
 local Fall = {
     key      = "T",
-    mph      = 25,        -- how fast you fall: 0-200 mph (0 hangs you in the air)
+    mph      = 25,        -- how fast you fall: 0 to Fall.MPH_MAX (0 hangs you in the air)
     rise     = 0,         -- start low: go up to this many studs above the ground first (0 = don't)
     tilt     = 10,        -- degrees you lean back while you fall
     face     = "KEEP",    -- KEEP the way you faced, face the SCREEN, or face THEM
@@ -6070,7 +6087,7 @@ function Fly.step(dt)
     end
     if move.Magnitude > 1 then move = move.Unit end
     local stepV = move * math.clamp(Fly.speed, 2, 40) * dt + airMove + tugMove
-    stepV = Air.cap(stepV, dt)      -- never past 40 studs/s (but for falling, in a dive)
+    stepV = Air.cap(stepV, dt)      -- never past Air.MAX studs/s (but for falling, in a dive)
     Fly.home = Fly.home + stepV
 
     -- after a pose: back to your spot once every note is let go
@@ -6098,8 +6115,9 @@ function Fly.step(dt)
 
     -- stopped by a wall or the floor: don't let the spot run off inside it
     local err = Fly.pos + Air.jit - root.Position      -- a clash's shake is meant: don't pull against it
-    if err.Magnitude > 5 then
-        local back = err - err.Unit * 5
+    local leash = Air.FAST and math.max(5, ff.Magnitude * dt * 1.25 + 1) or 5     -- a fast frame alone is past 5 studs
+    if err.Magnitude > leash then
+        local back = err - err.Unit * leash
         Fly.home, Fly.pos = Fly.home - back, Fly.pos - back
         err = Fly.pos - root.Position
     end
@@ -6156,11 +6174,23 @@ end
 --  down). No text on screen: what's happening is in the tab.
 --  AUTO LOOP dashes you in on the beat by itself, SPIRAL circles you
 --  round them between dashes, SPIN keeps you turning.
---  Every move here, all together, is 40 studs a second at most.
+--  Every move is capped at 40 studs/s, or 500 in Studio and in your own
+--  games (Air.FAST, just below).
 -- ============================================================
 Air.ZERO = Vector3.new(0, 0, 0)
 Air.UP = Vector3.new(0, 1, 0)
-Air.MAX = 40
+-- The higher speed caps are for Roblox Studio and for games you made: your
+-- account's own, or a group's that you own (rank 255).
+function Air.ownGame()
+    if RunService:IsStudio() then return true end
+    if game.CreatorType == Enum.CreatorType.Group then
+        local ok, rank = pcall(function() return LocalPlayer:GetRankInGroup(game.CreatorId) end)
+        return ok and rank == 255
+    end
+    return game.CreatorId == LocalPlayer.UserId
+end
+Air.FAST = Air.ownGame()
+Air.MAX = Air.FAST and 500 or 40
 Air.CYAN = Color3.fromRGB(80, 200, 255)
 Air.GOLD = Color3.fromRGB(255, 220, 80)
 Air.RED  = Color3.fromRGB(255, 70, 70)
@@ -6168,16 +6198,16 @@ Air.RED  = Color3.fromRGB(255, 70, 70)
 Air.LIMITS = {
     fightDist = { 6, 25 }, contact = { 2.5, 6 }, window = { 0.05, 0.4 },
     knock = { 0, 6 }, clashTime = { 0.3, 3 }, shake = { 0, 100 },
-    chargeSpeed = { 10, 40 }, backSpeed = { 5, 40 }, knockSpeed = { 10, 40 },
-    cruiseSpeed = { 0, 30 }, cruiseTurn = { 0, 30 },
-    roamSize = { 30, 300 }, roamSpeed = { 15, 40 },
-    spiralSpeed = { 0, 40 }, spinSpeed = { 0.5, 4 }, showSize = { 8, 60 }, showRate = { 0.5, 4 },
+    chargeSpeed = { 10, Air.MAX }, backSpeed = { 5, Air.MAX }, knockSpeed = { 10, Air.MAX },
+    cruiseSpeed = { 0, Air.MAX }, cruiseTurn = { 0, 30 },
+    roamSize = { 30, 300 }, roamSpeed = { 15, Air.MAX },
+    spiralSpeed = { 0, Air.MAX }, spinSpeed = { 0.5, 4 }, showSize = { 8, 60 }, showRate = { 0.5, 4 },
 }
 Air.FLAGS = { "cruise", "flashes", "camKick", "dashFx", "roam", "loop", "spiral", "spin",
     "supreme", "showMove", "showTrails", "showGhosts", "showRings", "duelCam" }
--- typed past the slider: these keep limits (speeds, 40 at most)
-Air.HARD = { chargeSpeed = true, backSpeed = true, knockSpeed = true, cruiseSpeed = { 0, 40 },
-    roamSize = { 30, 600 }, roamSpeed = true, spiralSpeed = true, spinSpeed = true, showSize = { 6, 120 }, showRate = { 0.25, 8 } }
+-- typed past the slider: these keep limits (speeds, Air.MAX at most)
+Air.HARD = { chargeSpeed = { 10, Air.MAX }, backSpeed = { 5, Air.MAX }, knockSpeed = { 10, Air.MAX }, cruiseSpeed = { 0, Air.MAX },
+    roamSize = { 30, 600 }, roamSpeed = { 15, Air.MAX }, spiralSpeed = { 0, Air.MAX }, spinSpeed = true, showSize = { 6, 120 }, showRate = { 0.25, 8 } }
 
 -- a 0 to 100 aerial fight count for each player, forgotten when they leave.
 -- (fields on Air, not new locals: the main chunk is near Luau's 200)
@@ -6598,7 +6628,7 @@ end
 -- them. That's the fastest part of it, and everyone sees it.
 Air.DIVE, Air.PULL = 140, 420          -- studs/s down at most, studs/s/s pulling out
 
--- v, held to the limits: 40 studs a second in all, or in a dive 40 across and
+-- v, held to the limits: Air.MAX studs a second in all, or in a dive Air.MAX across and
 -- DIVE down. dt is 1 for a speed, the frame's time for a step.
 function Air.cap(v, dt)
     local f = Air.fly
@@ -6654,9 +6684,19 @@ function Air.pickWay(pos, foePos, dir)
     local a = (Air.serverNow() * 0.05) % (2 * math.pi)
     flat = flat.Unit + Vector3.new(math.cos(a), 0, math.sin(a)) * (Air.theyFly and 0.8 or 0)
     if flat.Magnitude < 0.1 then flat = dir end
+    -- Alternate two broad diagonal lanes around the target. Each return pass
+    -- approaches from the other side, so successive sweeps cross like the
+    -- overlapping attack paths in a manga fight. Keep a forward bias so the
+    -- route still carries through the target before turning out.
+    local side = flat.Unit:Cross(Air.UP)
+    if side.Magnitude < 0.1 then side = Vector3.new(1, 0, 0) end
+    side = side.Unit * ((Air.fly and Air.fly.side) or 1)
+    flat = (flat.Unit * 0.38 + side * 0.92).Unit
     local best, bestScore
     for i = 1, 8 do
-        local yaw = (math.random() - 0.5) * math.rad(130) * (i > 4 and 2 or 1)
+        -- Small variation avoids a mechanical figure-eight while preserving
+        -- the alternating cross-map direction.
+        local yaw = (math.random() - 0.5) * math.rad(i > 4 and 48 or 24)
         local w = CFrame.fromAxisAngle(Air.UP, yaw) * Vector3.new(flat.X, 0, flat.Z).Unit
         -- up high, to dive from: counted from the ground there, so two of you
         -- flying never climb away on each other
@@ -6735,8 +6775,10 @@ function Air.roamStep(dt, now, fr, home)
     Air.theyFly = Air.foeSpeed > 26
 
     local top = math.min(Air.roamSpeed, Air.MAX)
-    f.speed = f.speed + (top - f.speed) * (1 - math.exp(-2.5 * dt))
-    local round = math.clamp(Air.roamSize * 0.16, 8, 18)           -- how wide it turns
+    -- Reach full speed quickly after a route reset, so each sweep reads as
+    -- a launch instead of a slow cruise. Air.cap still enforces the limit.
+    f.speed = f.speed + (top - f.speed) * (1 - math.exp(-8 * dt))
+    local round = math.max(math.clamp(Air.roamSize * 0.16, 8, 18), f.speed / 12)    -- how wide it turns (wider past 96 studs/s)
 
     -- ---- where to ----
     local goal
@@ -8292,7 +8334,7 @@ end
 --  FALL (FALL tab)
 --  For when you get ejected, or any fall through the air: sing on
 --  the way down. You fall straight down at the speed you pick
---  (0-200 mph; Roblox's scale is 1 stud = 28 cm) with your fall
+--  (0-200 mph, or 0-500 where Air.FAST; 1 stud = 28 cm) with your fall
 --  animation under your poses. Everyone sees your body fall, lean
 --  back, sway and budge, because it's your own character. Only you
 --  see the wind, the arrows swaying and the camera shaking.
@@ -8302,6 +8344,7 @@ end
 --  land normally, and it never drops you into the void.
 -- ============================================================
 Fall.MPH      = 0.44704 / 0.28     -- studs/s in 1 mph
+Fall.MPH_MAX  = Air.FAST and 500 or 200     -- FALL SPEED at most: 500 in Studio and your own games
 Fall.ZERO     = Vector3.new(0, 0, 0)
 Fall.SIDE_MAX = 40                 -- studs/s sideways, at most
 Fall.UP_MAX   = 40                 -- studs/s up, at most
@@ -8733,7 +8776,7 @@ function Fall.start()
     Fall.rp, Fall.rpT = nil, 0
     Fall.path = root.Position
     -- already falling (ejected): carry on from that speed
-    Fall.vy = math.clamp(root.AssemblyLinearVelocity.Y, -200 * Fall.MPH, 0)
+    Fall.vy = math.clamp(root.AssemblyLinearVelocity.Y, -Fall.MPH_MAX * Fall.MPH, 0)
     Fall.kp, Fall.kv = Fall.ZERO, Fall.ZERO
     Fall.faceDir = Fall.flat(root.CFrame.LookVector, Vector3.new(0, 0, -1))
     Fall.rot = CFrame.lookAt(Fall.ZERO, Fall.faceDir)
@@ -8827,11 +8870,11 @@ function Fall.step(dt)
     local now = os.clock()
     if not hum.PlatformStand then hum.PlatformStand = true end    -- the game may switch it back
     local pos = root.Position
-    local fastest = 200 * Fall.MPH
+    local fastest = Fall.MPH_MAX * Fall.MPH
 
     -- 1) how fast you want to go
     local them = Fall.syncRoot()
-    local vyWant = -math.clamp(Fall.mph, 0, 200) * Fall.MPH
+    local vyWant = -math.clamp(Fall.mph, 0, Fall.MPH_MAX) * Fall.MPH
     local flatWant = Fall.ZERO
     local note = nil
     if Fall.phase == "RISE" then
@@ -8906,6 +8949,8 @@ function Fall.step(dt)
     else
         -- nothing under you: never fall into the void
         local floorY = Workspace.FallenPartsDestroyHeight + 60
+        -- faster than 200 mph: back down to 200 by the time you're held
+        Fall.vy = math.max(Fall.vy, -math.max(200 * Fall.MPH, math.sqrt(2 * Fall.BRAKE * math.max(Fall.path.Y - floorY, 0))))
         if Fall.path.Y + Fall.vy * dt < floorY then
             Fall.vy = math.max(Fall.vy, 0)
             Fall.path = Vector3.new(Fall.path.X, math.max(Fall.path.Y, floorY), Fall.path.Z)
@@ -9022,7 +9067,7 @@ function Fall.loadData(d)
     for _, k in ipairs(Fall.SAVE) do
         if d[k] ~= nil and type(d[k]) == type(Fall[k]) then Fall[k] = d[k] end
     end
-    Fall.mph      = math.clamp(Fall.mph, 0, 200)
+    Fall.mph      = math.clamp(Fall.mph, 0, Fall.MPH_MAX)
     Fall.rise     = F.sliderFree(Fall.rise, 0) or 0
     Fall.tilt     = F.sliderFree(Fall.tilt, -30) or 0
     Fall.windAmt  = F.sliderFree(Fall.windAmt, 0) or 0
@@ -22212,7 +22257,7 @@ function F.buildAirSection(pg, y)
         y = y + 22
     end
     note("A fight in the air with who you fly with (FLY WITH, else your FNF opponent). Nobody takes damage. Each pose dashes you at them: reach them and your hit lands, and you bounce back out. A dash that can't reach them knocks you back. If they hit a pose the moment you reach them, it's a CLASH and you vibrate in the air. AUTO CRUISE carries the fight across the sky. No text pops up on your screen: it's all shown here.", 78)
-    note("EVERYONE SEES your real character: dashes, spirals, spins, bounces, knockbacks, vibrating and cruising (40 studs a second at most, all of it together). ONLY YOU SEE the SUPREME SHOW: the two of you at full speed, trails, afterimages, rings, sparks, flashes and the camera. They move too only if they run this.", 64)
+    note("EVERYONE SEES your real character: dashes, spirals, spins, bounces, knockbacks, vibrating and cruising. The real movement is capped at 40 studs/s, or 500 in Studio and games you made. ONLY YOU SEE the SUPREME SHOW: the two of you at full speed, trails, afterimages, rings, sparks, flashes and the camera. They move too only if they run this.", 64)
 
     local fightBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,388,0,32), C(35,35,55), nil, 11)
     fightBtn.MouseButton1Click:Connect(function() Air.toggle() end)
@@ -22334,7 +22379,7 @@ function F.buildAirSection(pg, y)
     y = y + 30
     slider("roamSize",  "HOW FAR ACROSS (studs past them)", "%.0f")
     slider("roamSpeed", "FLYING SPEED (studs/s)", "%.0f")
-    note("This is what other players see. You sweep out and up across the map, bank round, then dive on them at falling speed and pull out right past them. Across and up it's 40 studs a second at most. A pose while you're well out turns you back; a pose as you pass them is your hit, and theirs at the same moment makes it a CLASH. They only fly across the map with you if they run this too. SPIN: OFF stops the rolls.", 78)
+    note("This is what other players see. You sweep out and up across the map, bank round, then dive on them at falling speed and pull out right past them. It's capped at 40 studs/s, or 500 in Studio and games you made. A pose while you're well out turns you back; a pose as you pass them is your hit, and theirs at the same moment makes it a CLASH. They only fly across the map with you if they run this too. SPIN: OFF stops the rolls.", 78)
     head("CLOSE UP ONLY", C(80,200,255))
     toggle(8, 388, "loop", "AUTO LOOP: ON (dashes you in on every beat)", "AUTO LOOP: OFF (only your poses dash you in)")
     y = y + 30
@@ -22731,10 +22776,10 @@ function F.buildTab_Fall(pages)
     local t2 = F.makeLabel(pg, "THE FALL", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,20), C(150,200,255), Enum.TextXAlignment.Left, 12)
     t2.Font = Enum.Font.GothamBold
     y = y + 24
-    slider("mph", "FALL SPEED", 0, 200, function(v)
+    slider("mph", "FALL SPEED", 0, Fall.MPH_MAX, function(v)
         return string.format("%d mph  (%d studs/s)", math.floor(v + 0.5), math.floor(v * Fall.MPH + 0.5))
     end)
-    help("0 mph hangs you in the air with the wind and the sway still going, so a whole song fits. A long fall in Roblox already gets to about 200 mph. Roblox's scale: 1 stud = 28 cm.", 28)
+    help("0 mph hangs you in the air with the wind and the sway still going, so a whole song fits. Up to 200 mph, or 500 in Studio and games you made. Roblox's scale: 1 stud = 28 cm.", 28)
     slider("rise", "GO UP FIRST (studs above the ground)", 0, 300, function(v)
         return (v < 0.5) and "off" or string.format("%d", math.floor(v + 0.5))
     end)
