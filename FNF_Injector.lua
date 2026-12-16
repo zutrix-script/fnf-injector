@@ -33,6 +33,18 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.19.0
+      * NEW: SAVED ANIMATIONS, at the bottom of the CUTTER tab. Keep
+        an animation you like, with its name and the game it came from:
+        press ★ on it in the COPY tab, or SAVE PREVIEW for the one in
+        the cutter's preview. Click an arrow on a saved one to put it on
+        that note, or FILL 4 NOTES and tap four of them for LEFT, DOWN,
+        UP and RIGHT. ▷ plays it once on you.
+      * Roblox only plays an animation in games its maker allows, so
+        each saved one is checked once in every game you join: "plays
+        here" or "can't play here". Saved animations live in
+        library.json with your idles and cutter slots.
+
     v7.18.0
       * FALL SPEED goes up to 500 mph (it was 200) and the AERIAL FIGHT
         speeds up to 500 studs/s, in Roblox Studio and in games your
@@ -576,7 +588,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.18.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.19.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1312,6 +1324,10 @@ local Lib = {
     CUT_SLOTS = 8,
     idles  = {},      -- { name, id, bpm, base }, newest first
     cutter = {},      -- [1..CUT_SLOTS] = { name, id, slices = { LEFT = { start, stop, id }, ... } }
+    anims  = {},      -- saved animations, newest first: { name, id, length, from = game name, place = PlaceId }
+    animHere = {},    -- [id] = true (plays in this game) / false (it can't) / "checking"
+    animQueue = {}, animBusy = false, animFill = nil, animUI = nil, animQueued = false,
+    gameName = nil,
     warned = false,
 }
 
@@ -13331,18 +13347,11 @@ function Copy.assign(id, dir)
         return
     end
     if Copy.into == "CUTTER" then
-        local s = cutterSlices[dir]
-        if not s then return end
-        s.id = id
-        s.start = 0
         local len = 0
         for _, e in ipairs(Copy.seen) do
             if e.id == id then len = e.length end
         end
-        if len > 0 then s.stop = len end
-        pcall(F.cutterTrackFor, id)
-        if Cut.idBoxes[dir] then Cut.idBoxes[dir].Text = id end
-        pcall(Cut.drawSlices)
+        if not F.cutterPut(id, dir, len) then return end
         F.notify(dir .. " (cutter) now plays " .. id .. (cutterEnabled and "" or " — turn the cutter ON to use it"), "success")
     else
         local row = F.rowForDir(dir)
@@ -14340,6 +14349,21 @@ end
 --  EMOTE CUTTER PLAYBACK
 -- ============================================================
 -- The animation a note actually plays: its own ID, or the default.
+-- Puts an animation on one cutter note, from its start to its end (when
+-- the length is known), and shows it if that note is in the preview.
+function F.cutterPut(id, dir, len)
+    local s = cutterSlices[dir]
+    if not s or not id or id == "" then return false end
+    s.id = id
+    s.start = 0
+    if (len or 0) > 0 then s.stop = len end
+    pcall(F.cutterTrackFor, id)
+    if Cut.idBoxes[dir] then Cut.idBoxes[dir].Text = id end
+    if Cut.selDir == dir and Cut.wm then pcall(Cut.editDir, dir, true) end
+    pcall(Cut.drawSlices)
+    return true
+end
+
 function F.cutterSliceId(dir)
     local s = cutterSlices[dir]
     if s and type(s.id) == "string" and s.id ~= "" then return s.id end
@@ -15604,6 +15628,14 @@ function Lib.load()
             Lib.cutter[i] = Lib.cleanCut(d.cutter[tostring(i)])
         end
     end
+    if type(d.anims) == "table" then
+        Lib.anims = {}
+        for _, e in ipairs(d.anims) do
+            local c = Lib.cleanAnim(e)
+            if c and not Lib.animFind(c.id) then table.insert(Lib.anims, c) end
+            if #Lib.anims >= Lib.ANIM_MAX then break end
+        end
+    end
 end
 
 function Lib.save()
@@ -15611,7 +15643,7 @@ function Lib.save()
     if not (api and api.write) then
         if not Lib.warned then
             Lib.warned = true
-            F.notify("Your executor can't write files — saved idles and cutter slots last until you leave", "warn")
+            F.notify("Your executor can't write files — saved idles, cutter slots and saved animations last until you leave", "warn")
         end
         return false
     end
@@ -15620,7 +15652,7 @@ function Lib.save()
         if Lib.cutter[i] then cut[tostring(i)] = Lib.cutter[i] end
     end
     local ok, json = pcall(function()
-        return HttpService:JSONEncode({ version = 1, idles = Lib.idles, cutter = cut })
+        return HttpService:JSONEncode({ version = 1, idles = Lib.idles, cutter = cut, anims = Lib.anims })
     end)
     if not ok then return false end
     local okW = pcall(api.write, Lib.path(), json)
@@ -16112,6 +16144,7 @@ function F.setupCharacter(char)
     pcall(function() character:WaitForChild("HumanoidRootPart", 10) end)
     animator = F.getAnimator(char)
     if not animator then return end
+    Lib.animRedraw()   -- saved animations waiting for something to check them on
     F.initFace(char)
     Hold.clear(false)
     Hold.watch(animator)
@@ -19710,6 +19743,7 @@ function Cut.buildClone()
     clone.Parent = Cut.wm
     pcall(function() clone:PivotTo(CFrame.new(0, 3, 0) * CFrame.Angles(0, math.rad(Cut.yaw), 0)) end)
     Cut.clone = clone
+    if Cut.animator then Lib.animRedraw() end
 end
 
 -- Put the clone on an exact time in the clip and freeze it there.
@@ -20324,7 +20358,8 @@ function F.buildTab_Cutter(pages)
     end)
     syncHa()
 
-    Cut.buildSlots(pg, haY + 40, defBox)
+    local slotsEnd = Cut.buildSlots(pg, haY + 40, defBox)
+    Lib.buildAnims(pg, slotsEnd + 8)
 
     Cut.startLoop()
     task.defer(function()
@@ -20429,6 +20464,336 @@ function Cut.buildSlots(pg, y, defBox)
         ry = ry + 32
     end
     return ry
+end
+
+-- ============================================================
+--  SAVED ANIMATIONS — keep the ones you like, with the game they came
+--  from, and put one on a cutter note in a click. Roblox only plays an
+--  animation in games its maker allows, so each one is checked once in
+--  every game: "plays here" or "can't play here".
+-- ============================================================
+Lib.ANIM_MAX = 100
+
+-- cuts a name to n bytes without splitting a character in half
+function Lib.cut(s, n)
+    s = tostring(s or ""):sub(1, n)
+    while #s > 0 and not utf8.len(s) do s = s:sub(1, -2) end
+    return s
+end
+
+function Lib.cleanAnim(e)
+    if type(e) ~= "table" then return nil end
+    local id = tostring(e.id or ""):gsub("%D", "")
+    if id == "" then return nil end
+    local name = type(e.name) == "string" and Lib.cut((e.name:gsub("[%c]", "")), 40) or ""
+    return {
+        name = (name ~= "" and name) or ("animation " .. id),
+        id = id,
+        length = math.max(tonumber(e.length) or 0, 0),
+        from = type(e.from) == "string" and Lib.cut(e.from, 60) or "",
+        place = tonumber(e.place) or 0,
+    }
+end
+
+function Lib.animFind(id)
+    for i, e in ipairs(Lib.anims) do
+        if e.id == id then return e, i end
+    end
+    return nil
+end
+
+-- the name of the game you're in, looked up once
+function Lib.hereName()
+    if Lib.gameName then return Lib.gameName end
+    if game.PlaceId == 0 then Lib.gameName = "Roblox Studio"; return Lib.gameName end
+    Lib.gameName = "place " .. tostring(game.PlaceId)
+    task.spawn(function()
+        local ok, info = pcall(function()
+            return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+        end)
+        if not (ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "") then return end
+        local old = Lib.gameName
+        Lib.gameName = Lib.cut(info.Name, 60)
+        -- ones saved while the name was still on its way
+        local changed = false
+        for _, e in ipairs(Lib.anims) do
+            if e.place == game.PlaceId and e.from == old then e.from = Lib.gameName; changed = true end
+        end
+        if changed then Lib.save() end
+        Lib.animRedraw()
+    end)
+    return Lib.gameName
+end
+
+function Lib.animSave(id, name, length)
+    id = tostring(id or ""):gsub("%D", "")
+    if id == "" then F.notify("No animation to save", "warn"); return nil end
+    name = Lib.cut((tostring(name or ""):gsub("[%c]", "")), 40)
+    name = name:match("^%s*(.-)%s*$")
+    local old, i = Lib.animFind(id)
+    if old then table.remove(Lib.anims, i) end
+    local len = tonumber(length) or 0
+    local e = {
+        name = (name ~= "" and name) or (old and old.name) or Copy.names[id] or ("animation " .. id),
+        id = id,
+        length = (len > 0 and len) or (old and old.length) or 0,
+        -- where you first found it stays with it
+        from = (old and old.from ~= "" and old.from) or Lib.hereName(),
+        place = (old and old.place ~= 0 and old.place) or game.PlaceId,
+    }
+    table.insert(Lib.anims, 1, e)
+    while #Lib.anims > Lib.ANIM_MAX do table.remove(Lib.anims) end
+    if e.name == "animation " .. id then Lib.animLookupName(e) end
+    Lib.save()
+    Lib.animRedraw()
+    Copy.redraw()
+    F.notify("★ Saved: " .. e.name, "success")
+    return e
+end
+
+-- one saved without a name gets the name it has in the catalog
+function Lib.animLookupName(e)
+    task.spawn(function()
+        local ok, info = pcall(function()
+            return game:GetService("MarketplaceService"):GetProductInfo(tonumber(e.id), Enum.InfoType.Asset)
+        end)
+        if not (ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "") then return end
+        if e.name ~= "animation " .. e.id then return end
+        e.name = Lib.cut((info.Name:gsub("[%c]", "")), 40)
+        if not Copy.names[e.id] then Copy.names[e.id] = info.Name end
+        Lib.save()
+        Lib.animRedraw()
+        Copy.redraw()
+    end)
+end
+
+function Lib.animDrop(id)
+    local e, i = Lib.animFind(id)
+    if not e then return end
+    table.remove(Lib.anims, i)
+    Lib.save()
+    Lib.animRedraw()
+    Copy.redraw()
+    F.notify("Removed from saved: " .. e.name, "info")
+end
+
+-- Loads it on the cutter's preview rig (nobody else sees that one) and
+-- waits for it to arrive. One this game won't let you play never gets a
+-- length. Returns nil when there's nothing to load it on yet.
+function Lib.animProbe(id)
+    local anr = (Cut.animator and Cut.animator.Parent and Cut.animator) or (animator and animator.Parent and animator)
+    if not anr then return nil, 0 end
+    local okL, tr = pcall(function()
+        local a = Instance.new("Animation")
+        a.AnimationId = "rbxassetid://" .. id
+        return anr:LoadAnimation(a)
+    end)
+    if not okL or not tr then return false, 0 end
+    local len, deadline = 0, os.clock() + 5
+    while os.clock() < deadline and F.alive do
+        local okN, n = pcall(function() return tr.Length end)
+        if okN and n > 0 then len = n; break end
+        task.wait(0.1)
+    end
+    pcall(function() tr:Destroy() end)
+    -- the rig was rebuilt (respawn, RIG) while it waited: that says nothing about the animation
+    if len == 0 and not anr:IsDescendantOf(game) then return nil, 0 end
+    return len > 0, len
+end
+
+-- checks one at a time, each animation once per game
+function Lib.animCheck(id)
+    if Lib.animHere[id] ~= nil then return end
+    -- no rig to load it on yet; F.setupCharacter / Cut.buildClone redraw once there is
+    if not ((Cut.animator and Cut.animator.Parent) or (animator and animator.Parent)) then return end
+    Lib.animHere[id] = "checking"
+    table.insert(Lib.animQueue, id)
+    if Lib.animBusy then return end
+    Lib.animBusy = true
+    task.spawn(function()
+        while #Lib.animQueue > 0 and F.alive do
+            local cid = table.remove(Lib.animQueue, 1)
+            local ok, plays, len = pcall(Lib.animProbe, cid)
+            if not ok or plays == nil then
+                -- the rig went away: let this one and the rest of the queue go back to
+                -- unchecked. They're checked again when a rig is back and the list redraws.
+                Lib.animHere[cid] = nil
+                for _, q in ipairs(Lib.animQueue) do Lib.animHere[q] = nil end
+                break
+            end
+            Lib.animHere[cid] = plays
+            local e = Lib.animFind(cid)
+            if plays and e and (e.length or 0) <= 0 then e.length = len; Lib.save() end
+            Lib.animRedraw()
+        end
+        Lib.animQueue = {}
+        Lib.animBusy = false
+    end)
+end
+
+function Lib.animUse(e, dir)
+    if not F.cutterPut(e.id, dir, e.length) then return end
+    local here = Lib.animHere[e.id]
+    local msg = dir .. " (cutter) now plays " .. e.name
+    if here == false then
+        msg = msg .. " — ⚠ this game won't play it"
+    elseif not cutterEnabled then
+        msg = msg .. " — turn the cutter ON to use it"
+    end
+    F.notify(msg, here == false and "warn" or "success")
+end
+
+function Lib.animRedraw()
+    if Lib.animQueued then return end
+    Lib.animQueued = true
+    task.delay(0.05, function()
+        Lib.animQueued = false
+        pcall(Lib.animDraw)
+    end)
+end
+
+function Lib.animDraw()
+    local ui = Lib.animUI
+    if not ui or not ui.list.Parent then return end
+    local C = Color3.fromRGB
+    local list = ui.list
+    local filling = Lib.animFill ~= nil and #Lib.animFill > 0
+    ui.fillB.Text = filling and "FILLING... (stop)" or "FILL 4 NOTES"
+    ui.fillB.BackgroundColor3 = filling and C(255,160,40) or C(35,35,55)
+    local blocked = 0
+    for _, e in ipairs(Lib.anims) do
+        if Lib.animHere[e.id] == false then blocked = blocked + 1 end
+    end
+    if filling then
+        ui.stat.Text = "tap one for " .. Lib.animFill[1]
+        ui.stat.TextColor3 = C(255,160,40)
+    else
+        ui.stat.Text = (#Lib.anims == 0) and "nothing saved yet"
+            or (#Lib.anims .. " saved" .. ((blocked > 0) and ("  ·  " .. blocked .. " can't play here") or ""))
+        ui.stat.TextColor3 = C(130,130,150)
+    end
+
+    for _, c in ipairs(list:GetChildren()) do
+        if c:IsA("GuiObject") then c:Destroy() end
+    end
+    if #Lib.anims == 0 then
+        F.makeLabel(list, "★ an animation in the COPY tab, or SAVE PREVIEW above", UDim2.new(0,0,0,0),
+            UDim2.new(1,-8,0,22), C(130,130,150), Enum.TextXAlignment.Left, 9)
+        return
+    end
+    for i, e in ipairs(Lib.anims) do
+        local entry = e
+        Lib.animCheck(e.id)
+        local here = Lib.animHere[e.id]
+        local card = Instance.new("Frame")
+        card.Size = UDim2.new(1,-8,0,40)
+        card.BackgroundColor3 = C(28,26,40); card.BackgroundTransparency = 0.3
+        card.BorderSizePixel = 0; card.LayoutOrder = i; card.Parent = list
+        F.uiCorner(card, UDim.new(0,6))
+        local nm = F.makeLabel(card, e.name, UDim2.new(0,8,0,3), UDim2.new(1,-206,0,18),
+            C(235,235,245), Enum.TextXAlignment.Left, 10)
+        nm.Font = Enum.Font.GothamBold
+        nm.TextTruncate = Enum.TextTruncate.AtEnd
+        local st = (here == true and "plays here") or (here == false and "⚠ can't play here") or "checking…"
+        local meta = string.format("%s  ·  %s  ·  from %s  ·  %s", st,
+            (e.length or 0) > 0 and string.format("%.2fs", e.length) or "?s",
+            (e.from ~= "" and e.from) or "?", e.id)
+        local ml = F.makeLabel(card, meta, UDim2.new(0,8,0,20), UDim2.new(1,-206,0,16),
+            (here == false and C(255,160,90)) or (here == true and C(120,220,150)) or C(140,140,160),
+            Enum.TextXAlignment.Left, 9)
+        ml.TextTruncate = Enum.TextTruncate.AtEnd
+
+        if filling then
+            local pick = F.makeBtn(card, "→ " .. Lib.animFill[1], UDim2.new(1,-194,0,6), UDim2.new(0,190,0,28),
+                C(255,160,40), nil, 11)
+            pick.MouseButton1Click:Connect(function()
+                local f = Lib.animFill
+                if not f or #f == 0 then return end
+                Lib.animUse(entry, table.remove(f, 1))
+                if #f == 0 then
+                    Lib.animFill = nil
+                    F.notify("All four notes filled from your saved animations", "success")
+                end
+                Lib.animRedraw()
+            end)
+        else
+            local tryB = F.makeBtn(card, "▷", UDim2.new(1,-194,0,6), UDim2.new(0,28,0,28), C(45,40,70), nil, 12)
+            tryB.MouseButton1Click:Connect(function() Copy.try(entry.id) end)
+            for k, dir in ipairs(ARROW_ORDER) do
+                local d = dir
+                local b = F.makeBtn(card, ARROW_SYMBOLS[dir], UDim2.new(1,-162 + (k - 1) * 32,0,6), UDim2.new(0,28,0,28),
+                    C(30,28,44), ARROW_COLORS[dir].hit, 13)
+                b.MouseButton1Click:Connect(function() Lib.animUse(entry, d) end)
+            end
+            local x = F.makeBtn(card, "✕", UDim2.new(1,-32,0,6), UDim2.new(0,28,0,28), C(120,40,40), nil, 10)
+            x.MouseButton1Click:Connect(function() Lib.animDrop(entry.id) end)
+        end
+    end
+end
+
+-- the section under CUTTER SLOTS; returns the y after it
+function Lib.buildAnims(pg, y)
+    local C = Color3.fromRGB
+    F.makeDivider(pg, y, THEMES[currentThemeName].accent)
+    local t = F.makeLabel(pg, "★ SAVED ANIMATIONS", UDim2.new(0,8,0,y+6), UDim2.new(0,240,0,18),
+        C(255,80,180), Enum.TextXAlignment.Left, 11)
+    t.Font = Enum.Font.GothamBold
+    F.regText(t)
+    local help = F.makeLabel(pg, "Keep animations you like, with the game they came from: ★ one in the COPY tab, or save the one in the preview. An arrow puts it on that note. Roblox only plays an animation in games its maker allows, so each one says if it plays here.",
+        UDim2.new(0,8,0,y+24), UDim2.new(1,-16,0,40), C(130,130,150), Enum.TextXAlignment.Left, 9)
+    help.TextWrapped = true
+    help.TextYAlignment = Enum.TextYAlignment.Top
+
+    local ry = y + 68
+    local nameBox = F.makeBox(pg, UDim2.new(0,8,0,ry), UDim2.new(0,190,0,26), "name (optional)", "")
+    nameBox.TextSize = 10
+    local saveB = F.makeBtn(pg, "★ SAVE PREVIEW", UDim2.new(0,204,0,ry), UDim2.new(0,192,0,26), C(255,160,40), nil, 9)
+    saveB.MouseButton1Click:Connect(function()
+        local id = Cut.editId
+        if not id or id == "" then F.notify("Load an animation in the preview first", "warn"); return end
+        local len = 0
+        if Cut.track then pcall(function() len = Cut.track.Length end) end
+        local e = Lib.animSave(id, nameBox.Text, len)
+        if e then
+            nameBox.Text = ""
+            if len > 0 then Lib.animHere[id] = true; Lib.animRedraw() end
+        end
+    end)
+
+    ry = ry + 32
+    local fillB = F.makeBtn(pg, "", UDim2.new(0,8,0,ry), UDim2.new(0,190,0,26), C(35,35,55), nil, 9)
+    local stat = F.makeLabel(pg, "", UDim2.new(0,204,0,ry), UDim2.new(0,192,0,26),
+        C(130,130,150), Enum.TextXAlignment.Left, 9)
+    stat.TextTruncate = Enum.TextTruncate.AtEnd
+    fillB.MouseButton1Click:Connect(function()
+        if Lib.animFill then
+            Lib.animFill = nil
+        else
+            if #Lib.anims == 0 then F.notify("Save some animations first", "warn"); return end
+            Lib.animFill = { "LEFT", "DOWN", "UP", "RIGHT" }
+            F.notify("Tap four saved animations: they go on LEFT, DOWN, UP, RIGHT", "info")
+        end
+        Lib.animRedraw()
+    end)
+
+    ry = ry + 32
+    local list = Instance.new("ScrollingFrame")
+    list.Size = UDim2.new(1,-16,0,260); list.Position = UDim2.new(0,8,0,ry)
+    list.BackgroundColor3 = C(18,18,26); list.BackgroundTransparency = 0.2
+    list.BorderSizePixel = 0; list.ScrollBarThickness = 3
+    list.CanvasSize = UDim2.new(0,0,0,0); list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    list.Parent = pg
+    F.uiCorner(list)
+    local lay = Instance.new("UIListLayout")
+    lay.Padding = UDim.new(0,4); lay.SortOrder = Enum.SortOrder.LayoutOrder; lay.Parent = list
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0,4); pad.PaddingLeft = UDim.new(0,4); pad.PaddingRight = UDim.new(0,4)
+    pad.Parent = list
+
+    Lib.animUI = { list = list, fillB = fillB, stat = stat }
+    Lib.hereName()
+    Lib.animRedraw()
+    return ry + 268
 end
 
 function F.buildTab_Cam(pages)
@@ -23841,7 +24206,7 @@ function F.buildTab_Copy(pages)
             card.BackgroundColor3 = C(28,26,40); card.BackgroundTransparency = 0.3
             card.BorderSizePixel = 0; card.LayoutOrder = i; card.Parent = slist
             F.uiCorner(card, UDim.new(0,6))
-            local nm = F.makeLabel(card, Copy.nameOf(e), UDim2.new(0,8,0,3), UDim2.new(1,-172,0,18),
+            local nm = F.makeLabel(card, Copy.nameOf(e), UDim2.new(0,8,0,3), UDim2.new(1,-204,0,18),
                 C(235,235,245), Enum.TextXAlignment.Left, 10)
             nm.Font = Enum.Font.GothamBold
             nm.TextTruncate = Enum.TextTruncate.AtEnd
@@ -23850,11 +24215,23 @@ function F.buildTab_Copy(pages)
             if e.bad then meta = meta .. "  ·  ⚠ won't play for you here" end
             local theirDir = Copy.dirOf(tgt, e.id)
             if theirDir then meta = meta .. "  ·  their " .. ARROW_SYMBOLS[theirDir] end
-            local ml = F.makeLabel(card, meta, UDim2.new(0,8,0,20), UDim2.new(1,-172,0,16),
+            local ml = F.makeLabel(card, meta, UDim2.new(0,8,0,20), UDim2.new(1,-204,0,16),
                 e.bad and C(255,160,90) or C(140,140,160), Enum.TextXAlignment.Left, 9)
             ml.TextTruncate = Enum.TextTruncate.AtEnd
 
             local id = e.id
+            local entry = e
+            local saved = Lib.animFind(id) ~= nil
+            local starB = F.makeBtn(card, "★", UDim2.new(1,-194,0,6), UDim2.new(0,28,0,28),
+                saved and C(255,160,40) or C(45,40,70), saved and C(255,255,255) or C(200,190,120), 12)
+            starB.MouseButton1Click:Connect(function()
+                if Lib.animFind(id) then
+                    Lib.animDrop(id)
+                else
+                    Lib.animSave(id, Copy.nameOf(entry), entry.length)
+                    if entry.bad then Lib.animHere[id] = false; Lib.animRedraw() end
+                end
+            end)
             local tryB = F.makeBtn(card, "▷", UDim2.new(1,-162,0,6), UDim2.new(0,28,0,28), C(45,40,70), nil, 12)
             tryB.MouseButton1Click:Connect(function() Copy.try(id) end)
             for k, dir in ipairs(ARROW_ORDER) do
