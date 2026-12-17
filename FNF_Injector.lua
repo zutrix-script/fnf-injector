@@ -33,6 +33,15 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.21.0
+      * FLY: poses move you faster and smoother. SNAP WHEN A POSE CUTS IN
+        no longer teleports you (that looked like lag when you posed fast):
+        the pose gets there in a blink, about 0.04s, still gliding.
+      * Flying fast no longer trails behind your spot, so a pose doesn't
+        jump forward and then stall. A pose's own move isn't held to the
+        80 studs/s limit any more, so a short HOW LONG THE MOVE TAKES
+        really is that quick; it can go down to 0.03s now.
+
     v7.20.0
       * NEW: ALT ANIMATIONS in the CUTTER tab, like FNF's alt animations
         (singLEFT-alt): a second set of four poses. Press ALT above the
@@ -598,7 +607,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.20.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.21.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -828,7 +837,8 @@ local Fly = {
     -- live
     root = nil, hum = nil, att = nil, lv = nil, conn = nil, savedAuto = nil,
     home = nil, pos = nil, retOff = nil, held = {}, lastPose = 0, rot = nil, tilt = nil,
-    partnerRoot = nil, partnerT = 0, facing = "", snapPending = false,
+    partnerRoot = nil, partnerT = 0, facing = "",
+    cur = nil, rushUntil = 0,   -- the pose offset you're at now; SNAP glides it fast until rushUntil
     tracks = nil, curAnim = nil, refreshUI = nil,
     withPlr = nil, refreshWith = nil, paintCopy = nil,   -- FLY WITH: the player you picked
 
@@ -5861,6 +5871,8 @@ end
 -- ============================================================
 Fly.UP = Vector3.new(0, 1, 0)
 Fly.ZERO = Vector3.new(0, 0, 0)
+Fly.SNAP_TIME = 0.04   -- seconds a pose that cuts in takes to get there (SNAP WHEN A POSE CUTS IN)
+Fly.POSE_MAX = 300     -- studs/s a pose's own move can reach (your flying stays under 80)
 
 -- Who you fly with: the player picked in FLY WITH, else your FNF opponent.
 function Fly.who()
@@ -5928,7 +5940,7 @@ function Fly.onPose(dir)
     -- or its note is still held
     local cut = (now - Fly.lastPose < Fly.poseTime * 1.2) or next(Fly.held) ~= nil
         or (Fly.returnHome and Fly.retOff.Magnitude > 0.05)
-    if Fly.snapCut and cut then Fly.snapPending = true end
+    if Fly.snapCut and cut then Fly.rushUntil = now + Fly.SNAP_TIME * 2 end
     Fly.held[dir] = true
     Fly.lastPose = now
     local dist = Fly.poseDist
@@ -5939,34 +5951,15 @@ function Fly.onPose(dir)
         if o.Magnitude > cap then o = o.Unit * cap end
         Fly.retOff = o
     else
+        -- the spot moves for good; the offset takes it back, so you glide there
         Fly.home = Fly.home + step * dist
+        Fly.cur = (Fly.cur or Fly.ZERO) - step * dist
     end
 end
 
 function Fly.onRelease(dir)
     Fly.held[dir] = nil
     Air.held[dir] = nil
-end
-
--- SNAP WHEN CUT: straight to the new spot, no glide. Still stops short
--- of a wall in the way, so it never puts you inside anything.
-function Fly.snapTo(root, goal)
-    local from = root.Position
-    local d = goal - from
-    if d.Magnitude < 1e-3 then return from end
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { character }
-    pcall(function() params.RespectCanCollide = true end)
-    local to = goal
-    local hit = Workspace:Raycast(from, d, params)
-    if hit then
-        local gap = (hit.Position - from).Magnitude
-        to = from + d.Unit * math.max(0, gap - 2)
-    end
-    root.CFrame = CFrame.new(to) * root.CFrame.Rotation
-    root.AssemblyLinearVelocity = Fly.ZERO
-    return to
 end
 
 -- Your character's own swim animations (R15 has them), else its idle.
@@ -6048,7 +6041,8 @@ function Fly.start()
     Fly.home = root.Position + Vector3.new(0, 2, 0)     -- a little lift-off
     Fly.pos = root.Position
     Fly.retOff, Fly.held, Fly.tilt, Fly.lastPose = Fly.ZERO, {}, Fly.ZERO, 0
-    Fly.snapPending = false
+    Fly.cur = root.Position - Fly.home      -- lift off from where you stand
+    Fly.rushUntil = 0
     local look = root.CFrame.LookVector
     local flat = Vector3.new(look.X, 0, look.Z)
     Fly.rot = CFrame.lookAt(Fly.ZERO, (flat.Magnitude > 1e-3) and flat.Unit or Vector3.new(0, 0, -1))
@@ -6165,40 +6159,47 @@ function Fly.step(dt)
         Fly.retOff = Fly.retOff * math.exp(-dt * 3 / math.max(Fly.returnTime, 0.05))
         if Fly.retOff.Magnitude < 0.01 then Fly.retOff = Fly.ZERO end
     end
-    local goal = Fly.home + Fly.retOff
-    if Fly.hover and not (Air.on or Fly.tug.on) then goal = goal + Vector3.new(0, math.sin(now * 2.2) * 0.3, 0) end
+    local busy = Air.on or Fly.tug.on
+    local bob = (Fly.hover and not busy) and Vector3.new(0, math.sin(now * 2.2) * 0.3, 0) or Fly.ZERO
 
-    -- the point you're steered to eases toward the goal: a pose move takes about poseTime
-    local prev = Fly.pos
-    if Fly.snapPending then
-        -- a pose cut into the last one's move: you're there at once
-        Fly.snapPending = false
-        prev = Fly.snapTo(root, goal)
-        Fly.home = Fly.home + (prev - goal)     -- a wall stopped you short: that's your spot now
-        Fly.pos = prev
-    elseif Air.on or Fly.tug.on then
-        Fly.pos = goal          -- the fight's and the tug's moves glide by themselves, 40 studs a second at most
+    -- Where you're steered: your spot exactly (the move keys, the fight and the
+    -- tug never lag behind it), plus the pose's offset, which eases over HOW
+    -- LONG THE MOVE TAKES, or in a blink when SNAP WHEN A POSE CUTS IN is on.
+    -- Easing the whole spot made you trail behind it when flying fast, and a
+    -- snap then jumped that gap too, which looked like lag.
+    local prev, prevCur = Fly.pos, (Fly.cur or Fly.ZERO)
+    if busy then
+        Fly.cur = Fly.retOff        -- the fight's and the tug's moves glide by themselves, 40 studs a second at most
     else
-        Fly.pos = prev + (goal - prev) * (1 - math.exp(-dt * 3 / math.max(Fly.poseTime, 0.03)))
+        local tau = (now < Fly.rushUntil) and Fly.SNAP_TIME or Fly.poseTime
+        Fly.cur = prevCur + (Fly.retOff - prevCur) * (1 - math.exp(-dt * 3 / math.max(tau, 0.01)))
     end
+    Fly.pos = Fly.home + Fly.cur + bob
     local ff = (Fly.pos - prev) / dt
+    local poseV = (Fly.cur - prevCur) / dt      -- the pose's own move this frame
 
     -- stopped by a wall or the floor: don't let the spot run off inside it
+    -- (one fast frame on its own can be past 5 studs: that isn't a wall)
     local err = Fly.pos + Air.jit - root.Position      -- a clash's shake is meant: don't pull against it
-    local leash = Air.FAST and math.max(5, ff.Magnitude * dt * 1.25 + 1) or 5     -- a fast frame alone is past 5 studs
+    local leash = math.max(5, (Fly.pos - prev).Magnitude * 1.25 + 1)
     if err.Magnitude > leash then
         local back = err - err.Unit * leash
         Fly.home, Fly.pos = Fly.home - back, Fly.pos - back
         err = Fly.pos - root.Position
     end
-    -- AERIAL FIGHT / AIR TUG OF WAR: this frame's own move is carried by ff alone,
-    -- so you go at exactly their speed instead of overshooting it a little
-    local busy = Air.on or Fly.tug.on
-    local vel = (busy and (err - (Fly.pos - prev)) or err) * 10 + ff
+    -- This frame's own move is carried by ff; err only makes up how far behind
+    -- you already were, so you go at exactly the speed instead of overshooting.
+    local vel
     if busy then
-        vel = Air.cap(vel, 1)
-    elseif vel.Magnitude > 80 then
-        vel = vel.Unit * 80
+        vel = Air.cap((err - (Fly.pos - prev)) * 10 + ff, 1)
+    else
+        -- your flying and the pull back onto your spot stay under 80 studs/s; a
+        -- pose's own move doesn't, so a short move time or a snap really is that
+        -- quick (it's never more than two poses' distance)
+        local fix = (err - (Fly.pos - prev)) * 10 + (ff - poseV)
+        if fix.Magnitude > 80 then fix = fix.Unit * 80 end
+        if poseV.Magnitude > Fly.POSE_MAX then poseV = poseV.Unit * Fly.POSE_MAX end
+        vel = fix + poseV
     end
     lv.VectorVelocity = vel
 
@@ -22721,7 +22722,7 @@ function F.buildTab_Fly(pages)
     y = y + 30
     toggle(8, 388, "snapCut", "SNAP WHEN A POSE CUTS IN: ON", "SNAP WHEN A POSE CUTS IN: OFF")
     y = y + 30
-    local rh = F.makeLabel(pg, "RETURN AFTER on: you drift back to your spot when you let go of the note. Off: every pose moves you for good. SNAP WHEN A POSE CUTS IN: a pose pressed while the last one is still moving you (or bringing you back, or still held) puts you at its spot at once instead of gliding there. It still stops short of walls.",
+    local rh = F.makeLabel(pg, "RETURN AFTER on: you drift back to your spot when you let go of the note. Off: every pose moves you for good. SNAP WHEN A POSE CUTS IN: a pose pressed while the last one is still moving you (or bringing you back, or still held) gets to its spot in a blink (about 0.04s) instead of taking the full move time. No teleport, so it stays smooth.",
         UDim2.new(0,8,0,y), UDim2.new(1,-16,0,52), C(130,130,150), Enum.TextXAlignment.Left, 9)
     rh.TextWrapped = true
     rh.TextYAlignment = Enum.TextYAlignment.Top
@@ -22785,7 +22786,7 @@ function F.buildTab_Fly(pages)
         y = y + 44
     end
     slider("poseDist",   "HOW FAR A POSE MOVES YOU (studs)", 1, 10, "%.1f")
-    slider("poseTime",   "HOW LONG THE MOVE TAKES (s)",      0.06, 0.6, "%.2f")
+    slider("poseTime",   "HOW LONG THE MOVE TAKES (s)",      0.03, 0.6, "%.2f")
     slider("returnTime", "HOW LONG THE WAY BACK TAKES (s)",  0.1, 1.5, "%.2f")
 
     -- ---- flying ----
