@@ -33,6 +33,16 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.20.0
+      * NEW: ALT ANIMATIONS in the CUTTER tab, like FNF's alt animations
+        (singLEFT-alt): a second set of four poses. Press ALT above the
+        notes to edit it, the same way as the normal set; it has its own
+        default animation, and an ALT note left blank plays its normal
+        pose. Switch to it with the ALT key (Left Alt, press to switch or
+        hold), or let it take over when you're popping off: after a set
+        number of notes in a row, until you pause. Saved with your config
+        and in cutter slots.
+
     v7.19.0
       * NEW: SAVED ANIMATIONS, at the bottom of the CUTTER tab. Keep
         an animation you like, with its name and the game it came from:
@@ -588,7 +598,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.19.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.20.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -962,6 +972,28 @@ local Cut = {
     bar = nil, head = nil, timeLbl = nil, frameLbl = nil,
     sliceFrames = {}, startBoxes = {}, stopBoxes = {}, dirBtns = {},
     playBtn = nil, lenLbl = nil, statusLbl = nil,
+
+    -- ALT ANIMATIONS: a second set of poses, like FNF's singLEFT-alt.
+    -- A blank ALT note uses the ALT default; with that blank too, the note
+    -- plays its normal pose.
+    alt = { id = "", slices = {
+        LEFT  = { start = 0, stop = 0, id = "" },
+        DOWN  = { start = 0, stop = 0, id = "" },
+        UP    = { start = 0, stop = 0, id = "" },
+        RIGHT = { start = 0, stop = 0, id = "" },
+    } },
+    editAlt   = false,     -- the editor shows the ALT set
+    altKey    = "LeftAlt",
+    altHold   = false,     -- false: the key switches it on and off; true: only while held
+    altOn     = false,     -- switched on with the key
+    altCombo  = 0,         -- notes in a row that switch it on by itself (0 = never)
+    altBreak  = 2,         -- seconds without a note that end the run
+    streak    = 0,         -- notes in a row right now
+    streakAt  = 0,
+    streakGen = 0,
+    altShown  = false,     -- what the screen last showed
+    altPicking = false,    -- choosing a new ALT key
+    altFlipAt = nil,       -- when the key last switched it (for Alt+Tab)
 }
 
 -- ============================================================
@@ -3488,6 +3520,7 @@ function Keys.rows()
     add(Cam2.introKey, "Intro shot")
     add(Cam2.outroKey, "Outro shot")
     add(Cutscene.key, "Cutscene mode")
+    add(Cut.altKey, "Cutter alt animations")
 
     add("--", "INTRO TRANSITIONS")
     for _, e in ipairs(Keys.intro) do add(e.key, e.label) end
@@ -3821,6 +3854,10 @@ function Save.collect()
         cutter = { id = cutterAnimId, slices = {
             LEFT = cutterSlices.LEFT, DOWN = cutterSlices.DOWN,
             UP = cutterSlices.UP, RIGHT = cutterSlices.RIGHT } },
+        cutterAlt = { id = Cut.alt.id, slices = {
+            LEFT = Cut.alt.slices.LEFT, DOWN = Cut.alt.slices.DOWN,
+            UP = Cut.alt.slices.UP, RIGHT = Cut.alt.slices.RIGHT },
+            key = Cut.altKey, hold = Cut.altHold, combo = Cut.altCombo, pause = Cut.altBreak },
 
         keys = {
             solo = soloKey, silhouette = silhouetteKey,
@@ -4128,6 +4165,23 @@ function Save.apply(d, silentUi)
                     }
                 end
             end
+        end
+        local ca = d.cutterAlt
+        if type(ca) == "table" then
+            Cut.alt.id = type(ca.id) == "string" and ca.id:gsub("%D", "") or ""
+            for _, k in ipairs({ "LEFT", "DOWN", "UP", "RIGHT" }) do
+                local s = type(ca.slices) == "table" and ca.slices[k] or nil
+                if type(s) == "table" then
+                    Cut.alt.slices[k] = {
+                        start = num(s.start, 0), stop = num(s.stop, 0),
+                        id = type(s.id) == "string" and s.id:gsub("%D", "") or "",
+                    }
+                end
+            end
+            if type(ca.key) == "string" and ca.key ~= "" then Cut.altKey = ca.key end
+            if type(ca.hold) == "boolean" then Cut.altHold = ca.hold end
+            Cut.altCombo = math.clamp(math.floor(num(ca.combo, Cut.altCombo)), 0, 200)
+            Cut.altBreak = math.clamp(num(ca.pause, Cut.altBreak), 0.3, 10)
         end
     end)
 
@@ -10399,9 +10453,11 @@ function F.notePress(row, copied)
     Chars.sing(row.dir)
     -- NPC RAP with YOU POSE TOO off: only the NPC poses
     local npcOnly = (not copied) and Copy.npcOnly()
-    if cutterEnabled and (F.cutterSliceId(row.dir) or "") ~= "" then
-        if not npcOnly then F.cutterPlaySlice(row.dir) end
-        if not copied then Copy.npcPress(row, nil, cutterSlices[row.dir]) end
+    local cSlice, cId
+    if cutterEnabled then cSlice, cId = F.cutterPick(row.dir) end
+    if cutterEnabled and (cId or "") ~= "" then
+        if not npcOnly then F.cutterPlaySlice(row.dir, cSlice, cId) end
+        if not copied then Copy.npcPress(row, cId, cSlice) end
     else
         local chosenId = F.rollBindingAnimId(row)
         if not npcOnly then
@@ -13352,7 +13408,7 @@ function Copy.assign(id, dir)
             if e.id == id then len = e.length end
         end
         if not F.cutterPut(id, dir, len) then return end
-        F.notify(dir .. " (cutter) now plays " .. id .. (cutterEnabled and "" or " — turn the cutter ON to use it"), "success")
+        F.notify(dir .. Cut.setTag() .. " now plays " .. id .. (cutterEnabled and "" or " — turn the cutter ON to use it"), "success")
     else
         local row = F.rowForDir(dir)
         if not row then return end
@@ -13539,6 +13595,8 @@ function Copy.dirOf(plr, id)
         end
         local s = cutterSlices[dir]
         if s and s.id == id then return dir end
+        local a = Cut.alt.slices[dir]
+        if a and a.id == id then return dir end
     end
     return nil
 end
@@ -14089,13 +14147,13 @@ function Copy.npcPress(row, id, slice)
     if N.swapLR and (dir == "LEFT" or dir == "RIGHT") then
         dir = (dir == "LEFT") and "RIGHT" or "LEFT"
         if slice then
-            slice = cutterSlices[dir] or slice
+            local s2, i2 = F.cutterActive(dir)
+            if s2 and i2 and i2 ~= "" then slice, id = s2, i2 end
         else
             local r = F.rowForDir(dir)
             if r and r.id and r.id ~= "" then id = r.id end
         end
     end
-    if slice then id = F.cutterSliceId(dir) end
     N.held[row.dir] = true
     N.backAt = nil
     N.presses = N.presses + 1
@@ -14352,7 +14410,7 @@ end
 -- Puts an animation on one cutter note, from its start to its end (when
 -- the length is known), and shows it if that note is in the preview.
 function F.cutterPut(id, dir, len)
-    local s = cutterSlices[dir]
+    local s = Cut.eset()[dir]
     if not s or not id or id == "" then return false end
     s.id = id
     s.start = 0
@@ -14364,10 +14422,106 @@ function F.cutterPut(id, dir, len)
     return true
 end
 
-function F.cutterSliceId(dir)
-    local s = cutterSlices[dir]
+-- ── ALT ANIMATIONS ──────────────────────────────────────────────
+-- alt = true for the ALT set, false for the normal one
+function F.cutSet(alt) return alt and Cut.alt.slices or cutterSlices end
+function F.cutDefault(alt) return (alt and Cut.alt.id or cutterAnimId) or "" end
+
+-- What a note of one set plays: its own ID, or that set's default. "" = nothing.
+function F.cutIdIn(alt, dir)
+    local s = F.cutSet(alt)[dir]
     if s and type(s.id) == "string" and s.id ~= "" then return s.id end
-    return cutterAnimId
+    return F.cutDefault(alt)
+end
+
+-- the set the editor is showing
+function Cut.eset() return F.cutSet(Cut.editAlt) end
+function Cut.eid(dir) return F.cutIdIn(Cut.editAlt, dir) end
+function Cut.setTag() return Cut.editAlt and " (cutter ALT)" or " (cutter)" end
+
+function F.altActive()
+    if Cut.altOn then return true end
+    return Cut.altCombo > 0 and Cut.streak >= Cut.altCombo
+end
+
+-- The slice and animation a press plays right now: the ALT one when ALT is
+-- on and that note has one, otherwise the normal one.
+function F.cutterActive(dir)
+    if F.altActive() then
+        local id = F.cutIdIn(true, dir)
+        if id ~= "" then return Cut.alt.slices[dir], id, true end
+    end
+    return cutterSlices[dir], F.cutIdIn(false, dir), false
+end
+
+-- Every note press: pick the slice, then count the run of notes.
+function F.cutterPick(dir)
+    local now = os.clock()
+    if now - Cut.streakAt > Cut.altBreak then Cut.streak = 0 end
+    local slice, id, isAlt = F.cutterActive(dir)
+    Cut.streak = Cut.streak + 1
+    Cut.streakAt = now
+    Cut.streakGen = Cut.streakGen + 1
+    local my = Cut.streakGen
+    task.delay(Cut.altBreak + 0.05, function()
+        -- no note since: the run is over
+        if Cut.streakGen == my then Cut.streak = 0; Cut.altSync() end
+    end)
+    Cut.altSync()
+    return slice, id, isAlt
+end
+
+-- Show whether ALT is on, and say so when it changes.
+function Cut.altSync(fromKey)
+    local on = F.altActive()
+    local lbl = Cut.altLbl
+    if lbl and lbl.Parent then
+        local why = Cut.altOn and "key" or "popping off"
+        lbl.Text = on and ("★ ALT ON (" .. why .. ")") or "● NORMAL"
+        lbl.TextColor3 = on and Color3.fromRGB(255, 200, 60) or Color3.fromRGB(150, 150, 170)
+    end
+    if on == Cut.altShown then return end
+    Cut.altShown = on
+    if not cutterEnabled then
+        if fromKey then F.notify("ALT " .. (on and "on" or "off") .. " — turn the cutter ON to use it", "info") end
+        return
+    end
+    if on then
+        F.notify(fromKey and "★ ALT ANIMATIONS" or "★ POPPING OFF — alt animations", "success")
+    elseif fromKey then
+        F.notify("Normal animations", "info")
+    end
+end
+
+-- the ALT key went down (or up, for HOLD)
+function Cut.altKeyDown(down)
+    if Cut.altPicking then return end
+    if Cut.altHold then
+        if Cut.altOn == down then return end
+        Cut.altOn = down
+    elseif down then
+        Cut.altOn = not Cut.altOn
+        Cut.altFlipAt = os.clock()
+    else
+        return
+    end
+    Cut.altSync(true)
+end
+
+-- The window lost focus. Alt+Tab presses Alt first, so a switch that came
+-- just before is undone, and HOLD lets go (its key-up never arrives).
+function Cut.altFocusLost()
+    if Cut.altHold then
+        if Cut.altOn then Cut.altOn = false; Cut.altSync() end
+    elseif Cut.altFlipAt and os.clock() - Cut.altFlipAt < 0.6 then
+        Cut.altFlipAt = nil
+        Cut.altOn = not Cut.altOn
+        Cut.altSync()
+    end
+end
+
+function F.cutterSliceId(dir)
+    return F.cutIdIn(false, dir)
 end
 
 -- One gameplay track per animation, cached, so jumping between notes that
@@ -14419,7 +14573,11 @@ function F.cutterRemake(id)
 end
 
 function F.cutterLoadTrack()
-    for _, dir in ipairs(ARROW_ORDER) do F.cutterTrackFor(F.cutterSliceId(dir)) end
+    for _, dir in ipairs(ARROW_ORDER) do
+        F.cutterTrackFor(F.cutIdIn(false, dir))
+        local a = F.cutIdIn(true, dir)
+        if a ~= "" then F.cutterTrackFor(a) end
+    end
     cutterTrack = F.cutterTrackFor(cutterAnimId) or cutterTrack
     return cutterTrack
 end
@@ -14569,12 +14727,10 @@ function F.cutterRun(track, slice, gen, reach)
     end)
 end
 
-function F.cutterPlaySlice(dir)
+function F.cutterPlaySlice(dir, slice, id)
     if not animator then return end
-    local slice = cutterSlices[dir]
+    if not slice then slice, id = F.cutterActive(dir) end
     if not slice then return end
-
-    local id = F.cutterSliceId(dir)
     if not id or id == "" then return end
     local tr = F.cutterTrackFor(id)
     if not tr then return end
@@ -15581,20 +15737,32 @@ function Lib.path()
     return Save.useFolder and "FNFInjector/library.json" or "FNFInjector_library.json"
 end
 
+function Lib.cleanSlices(src)
+    local out = {}
+    for _, k in ipairs(ARROW_ORDER) do
+        local v = type(src) == "table" and src[k] or nil
+        if type(v) ~= "table" then v = {} end
+        out[k] = {
+            start = tonumber(v.start) or 0,
+            stop = tonumber(v.stop) or 0,
+            id = type(v.id) == "string" and (v.id:gsub("%D", "")) or "",
+        }
+    end
+    return out
+end
+
 function Lib.cleanCut(s)
     if type(s) ~= "table" then return nil end
     local out = {
         name = type(s.name) == "string" and s.name:sub(1, 40) or "",
-        id = type(s.id) == "string" and s.id:gsub("%D", "") or "",
-        slices = {},
+        id = type(s.id) == "string" and (s.id:gsub("%D", "")) or "",
+        slices = Lib.cleanSlices(s.slices),
     }
-    for _, k in ipairs(ARROW_ORDER) do
-        local v = type(s.slices) == "table" and s.slices[k] or nil
-        if type(v) ~= "table" then v = {} end
-        out.slices[k] = {
-            start = tonumber(v.start) or 0,
-            stop = tonumber(v.stop) or 0,
-            id = type(v.id) == "string" and v.id:gsub("%D", "") or "",
+    -- slots saved before v7.20 have no ALT set
+    if type(s.alt) == "table" then
+        out.alt = {
+            id = type(s.alt.id) == "string" and (s.alt.id:gsub("%D", "")) or "",
+            slices = Lib.cleanSlices(s.alt.slices),
         }
     end
     return out
@@ -15971,11 +16139,15 @@ function F.onInput(input, gameProcessed)
     -- streak stuck on until you pressed that key again.
     if gameProcessed or UserInputService:GetFocusedTextBox() then
         if ended then F.releaseHeldRows(kn) end
+        if ended and kn == Cut.altKey then Cut.altKeyDown(false) end
         -- The ARMS key is Shift, which games often take for shift lock or
         -- sprint. That marks it "processed", so it still counts here,
         -- unless you're typing.
         if began and gameProcessed and not rebindingRow and Arms.isKey(kn) and not Arms.typing() then
             Arms.toggle()
+        end
+        if began and gameProcessed and not rebindingRow and kn == Cut.altKey and not Arms.typing() then
+            Cut.altKeyDown(true)
         end
         return
     end
@@ -15994,6 +16166,9 @@ function F.onInput(input, gameProcessed)
     if kn == "Unknown" then return end
 
     if began then
+        -- Cutter ALT ANIMATIONS
+        if kn == Cut.altKey then Cut.altKeyDown(true) end
+
         -- Solo mode toggle keybind
         if kn == soloKey and FNFCamera.enabled then
             soloActive = not soloActive
@@ -16068,6 +16243,7 @@ function F.onInput(input, gameProcessed)
             if F.refreshSectionsUI then F.refreshSectionsUI() end
         end
     end
+    if ended and kn == Cut.altKey then Cut.altKeyDown(false) end
 
     for _, row in ipairs(CurrentBindings) do
         if row.key == kn then
@@ -19779,8 +19955,8 @@ function Cut.drawSlices()
     end
     for i, dir in ipairs(ARROW_ORDER) do
         local f = Cut.sliceFrames[dir]
-        local s = cutterSlices[dir]
-        local sid = (s and s.id ~= "" and s.id) or cutterAnimId
+        local s = Cut.eset()[dir]
+        local sid = Cut.eid(dir)
         if f and s and sid ~= Cut.editId then
             f.Visible = false
         elseif f and s then
@@ -19830,12 +20006,13 @@ function Cut.loadAnim(id)
         end
         Cut.length = tr.Length
         -- clamp only the slices cut from THIS animation into its length
-        for _, dir in ipairs(ARROW_ORDER) do
-            local s = cutterSlices[dir]
-            local sid = (s.id ~= "" and s.id) or cutterAnimId
-            if sid == id then
-                s.start = math.clamp(s.start, 0, Cut.length)
-                s.stop = math.clamp(s.stop, 0, Cut.length)
+        for _, alt in ipairs({ false, true }) do
+            for _, dir in ipairs(ARROW_ORDER) do
+                local s = F.cutSet(alt)[dir]
+                if F.cutIdIn(alt, dir) == id then
+                    s.start = math.clamp(s.start, 0, Cut.length)
+                    s.stop = math.clamp(s.stop, 0, Cut.length)
+                end
             end
         end
         if Cut.lenLbl then Cut.lenLbl.Text = "LENGTH " .. Cut.fmt(Cut.length) end
@@ -19857,9 +20034,13 @@ function Cut.editDir(dir, force)
         Cut.buildClone()
         force = true
     end
-    local id = F.cutterSliceId(dir)
+    local id = Cut.eid(dir)
     if not id or id == "" then
-        if Cut.statusLbl then Cut.statusLbl.Text = dir .. " has no animation yet — type an ID for it" end
+        if Cut.statusLbl then
+            Cut.statusLbl.Text = Cut.editAlt
+                and ("ALT " .. dir .. " is blank, so it plays your normal " .. dir .. " — type an ID for it")
+                or (dir .. " has no animation yet — type an ID for it")
+        end
         return
     end
     if force or id ~= Cut.editId or not Cut.track then
@@ -19886,7 +20067,7 @@ function Cut.startLoop()
         if Cut.playing and Cut.length > 0 then
             local lo, hi = 0, Cut.length
             if Cut.loopSlice then
-                local s = cutterSlices[Cut.selDir]
+                local s = Cut.eset()[Cut.selDir]
                 lo, hi = math.min(s.start, s.stop), math.max(s.start, s.stop)
                 if hi - lo < 0.01 then lo, hi = 0, Cut.length end
             end
@@ -19925,11 +20106,12 @@ function F.buildTab_Cutter(pages)
     local defLoad = F.makeBtn(pg, "LOAD", UDim2.new(1,-100,0,52), UDim2.new(0,92,0,30),
         C(70,120,255), nil, 11)
     local function commitDefault()
-        cutterAnimId = (defBox.Text:gsub("%D",""))
-        defBox.Text = cutterAnimId
-        if cutterAnimId ~= "" then F.cutterTrackFor(cutterAnimId) end
+        local clean = (defBox.Text:gsub("%D",""))
+        if Cut.editAlt then Cut.alt.id = clean else cutterAnimId = clean end
+        defBox.Text = clean
+        if clean ~= "" then F.cutterTrackFor(clean) end
         -- only reload if the note on screen actually uses the default
-        local s = cutterSlices[Cut.selDir]
+        local s = Cut.eset()[Cut.selDir]
         if s and (s.id == nil or s.id == "") then Cut.editDir(Cut.selDir, true) end
         if Cut.refreshIdBoxes then Cut.refreshIdBoxes() end
     end
@@ -20104,7 +20286,7 @@ function F.buildTab_Cutter(pages)
             rf.BackgroundTransparency = (d == dir) and 0.1 or 0.6
         end
         if Cut.noteLbl then
-            Cut.noteLbl.Text = ARROW_SYMBOLS[dir] .. " " .. dir
+            Cut.noteLbl.Text = (Cut.editAlt and "ALT " or "") .. ARROW_SYMBOLS[dir] .. " " .. dir
             Cut.noteLbl.TextColor3 = ARROW_COLORS[dir].hit
         end
         Cut.editDir(dir)
@@ -20125,19 +20307,19 @@ function F.buildTab_Cutter(pages)
     local playSlice = F.makeBtn(pg, "PLAY SLICE", UDim2.new(0,272,0,mY), UDim2.new(0,124,0,28), C(70,120,255), nil, 10)
     markStart.MouseButton1Click:Connect(function()
         if Cut.length <= 0 then F.notify("Load an animation first", "warn"); return end
-        cutterSlices[Cut.selDir].start = Cut.playhead
+        Cut.eset()[Cut.selDir].start = Cut.playhead
         Cut.drawSlices()
     end)
     markStop.MouseButton1Click:Connect(function()
         if Cut.length <= 0 then F.notify("Load an animation first", "warn"); return end
-        cutterSlices[Cut.selDir].stop = Cut.playhead
+        Cut.eset()[Cut.selDir].stop = Cut.playhead
         Cut.drawSlices()
     end)
     playSlice.MouseButton1Click:Connect(function()
         if Cut.length <= 0 then return end
         Cut.loopSlice = true
         loopBtn.Text = "LOOP: SLICE"; loopBtn.BackgroundColor3 = C(70,120,255)
-        local s = cutterSlices[Cut.selDir]
+        local s = Cut.eset()[Cut.selDir]
         Cut.seek(math.min(s.start, s.stop))
         Cut.setPlaying(true)
     end)
@@ -20165,18 +20347,18 @@ function F.buildTab_Cutter(pages)
 
         -- this note's own animation
         local idBox = F.makeBox(card, UDim2.new(0,80,0,4), UDim2.new(1,-168,0,24),
-            "uses default animation", cutterSlices[dir].id or "")
+            "uses default animation", Cut.eset()[dir].id or "")
         idBox.TextSize = 10
         Cut.idBoxes[dir] = idBox
         local function commitId()
             local clean = (idBox.Text:gsub("%D",""))
-            local changed = clean ~= (cutterSlices[d].id or "")
-            cutterSlices[d].id = clean
+            local set = Cut.eset()
+            local changed = clean ~= (set[d].id or "")
+            set[d].id = clean
             idBox.Text = clean
             if clean ~= "" then F.cutterTrackFor(clean) end
             -- typing an ID loads it straight into the preview
             if changed then
-                Cut.noteLbl.Text = ARROW_SYMBOLS[d] .. " " .. d
                 selectDir(d)
                 Cut.editDir(d, true)
             end
@@ -20190,43 +20372,78 @@ function F.buildTab_Cutter(pages)
         -- in / out
         F.makeLabel(card, "IN", UDim2.new(0,8,0,32), UDim2.new(0,20,0,24), C(140,140,160), Enum.TextXAlignment.Left, 9)
         local sb = F.makeBox(card, UDim2.new(0,28,0,32), UDim2.new(0,70,0,24), "0.00",
-            string.format("%.2f", cutterSlices[dir].start))
+            string.format("%.2f", Cut.eset()[dir].start))
         F.makeLabel(card, "OUT", UDim2.new(0,104,0,32), UDim2.new(0,28,0,24), C(140,140,160), Enum.TextXAlignment.Left, 9)
         local eb = F.makeBox(card, UDim2.new(0,134,0,32), UDim2.new(0,70,0,24), "0.00",
-            string.format("%.2f", cutterSlices[dir].stop))
+            string.format("%.2f", Cut.eset()[dir].stop))
         Cut.startBoxes[dir], Cut.stopBoxes[dir] = sb, eb
         sb.FocusLost:Connect(function()
             local n = tonumber(sb.Text)
-            if n then cutterSlices[d].start = math.max(0, n) end
+            if n then Cut.eset()[d].start = math.max(0, n) end
             Cut.drawSlices()
         end)
         eb.FocusLost:Connect(function()
             local n = tonumber(eb.Text)
-            if n then cutterSlices[d].stop = math.max(0, n) end
+            if n then Cut.eset()[d].stop = math.max(0, n) end
             Cut.drawSlices()
         end)
 
         local goIn = F.makeBtn(card, "GO IN", UDim2.new(0,212,0,32), UDim2.new(0,64,0,24), C(45,40,60), nil, 9)
         local goOut = F.makeBtn(card, "GO OUT", UDim2.new(0,280,0,32), UDim2.new(0,64,0,24), C(45,40,60), nil, 9)
         goIn.MouseButton1Click:Connect(function()
-            selectDir(d); Cut.setPlaying(false); Cut.seek(cutterSlices[d].start)
+            selectDir(d); Cut.setPlaying(false); Cut.seek(Cut.eset()[d].start)
         end)
         goOut.MouseButton1Click:Connect(function()
-            selectDir(d); Cut.setPlaying(false); Cut.seek(cutterSlices[d].stop)
+            selectDir(d); Cut.setPlaying(false); Cut.seek(Cut.eset()[d].stop)
         end)
     end
 
     -- placeholder text shows what a blank note will actually use
     Cut.refreshIdBoxes = function()
+        local def = F.cutDefault(Cut.editAlt)
         for _, dir in ipairs(ARROW_ORDER) do
             local b = Cut.idBoxes[dir]
             if b then
-                b.PlaceholderText = (cutterAnimId ~= "")
-                    and ("default: " .. cutterAnimId) or "type an animation ID"
+                if Cut.editAlt then
+                    b.PlaceholderText = (def ~= "") and ("alt default: " .. def)
+                        or ("blank: plays your normal " .. dir)
+                else
+                    b.PlaceholderText = (def ~= "") and ("default: " .. def) or "type an animation ID"
+                end
             end
         end
     end
     Cut.refreshIdBoxes()
+
+    -- NORMAL / ALT: which set of poses the editor shows
+    local editBtns = {}
+    local function paintEdit()
+        for alt, b in pairs(editBtns) do
+            local on = (alt == Cut.editAlt)
+            b.BackgroundColor3 = on and (alt and C(255,160,40) or C(70,120,255)) or C(35,35,55)
+            b.TextColor3 = on and C(15,15,20) or C(238,238,248)
+        end
+        seTitle.Text = Cut.editAlt and "NOTES — ALT SET" or "NOTES"
+    end
+    local function setEditAlt(alt)
+        if Cut.editAlt == alt then return end
+        Cut.editAlt = alt
+        paintEdit()
+        defBox.PlaceholderText = alt and "ALT default animation ID (blank ALT notes use this)"
+            or "Default animation ID (any note left blank uses this)"
+        defBox.Text = F.cutDefault(alt)
+        for _, dir in ipairs(ARROW_ORDER) do
+            if Cut.idBoxes[dir] then Cut.idBoxes[dir].Text = Cut.eset()[dir].id or "" end
+        end
+        Cut.refreshIdBoxes()
+        selectDir(Cut.selDir or "LEFT")
+    end
+    Cut.setEditAlt = setEditAlt
+    editBtns[false] = F.makeBtn(pg, "NORMAL", UDim2.new(1,-182,0,seY+4), UDim2.new(0,84,0,22), C(35,35,55), nil, 9)
+    editBtns[true]  = F.makeBtn(pg, "ALT", UDim2.new(1,-92,0,seY+4), UDim2.new(0,84,0,22), C(35,35,55), nil, 9)
+    editBtns[false].MouseButton1Click:Connect(function() setEditAlt(false) end)
+    editBtns[true].MouseButton1Click:Connect(function() setEditAlt(true) end)
+    paintEdit()
 
     -- ── quick split ──
     local qY = nY + 4 * CARD + 4
@@ -20236,28 +20453,105 @@ function F.buildTab_Cutter(pages)
         -- splits the animation on screen across every note that uses it
         local users = {}
         for _, dir in ipairs(ARROW_ORDER) do
-            if F.cutterSliceId(dir) == Cut.editId then table.insert(users, dir) end
+            if Cut.eid(dir) == Cut.editId then table.insert(users, dir) end
         end
         if #users == 0 then return end
         local q = Cut.length / #users
+        local set = Cut.eset()
         for n, dir in ipairs(users) do
-            cutterSlices[dir].start = (n - 1) * q
-            cutterSlices[dir].stop = n * q
+            set[dir].start = (n - 1) * q
+            set[dir].stop = n * q
         end
         Cut.drawSlices()
         F.notify("Split across " .. #users .. " note" .. (#users == 1 and "" or "s"), "success")
     end)
     local clear = F.makeBtn(pg, "RESET TIMES", UDim2.new(0,266,0,qY), UDim2.new(0,130,0,30), C(170,35,35), nil, 10)
     clear.MouseButton1Click:Connect(function()
-        for _, dir in ipairs(ARROW_ORDER) do cutterSlices[dir].start, cutterSlices[dir].stop = 0, 0 end
+        local set = Cut.eset()
+        for _, dir in ipairs(ARROW_ORDER) do set[dir].start, set[dir].stop = 0, 0 end
         Cut.drawSlices()
     end)
 
     F.makeLabel(pg, "Your note keys play these slices while the cutter is ON.",
         UDim2.new(0,8,0,qY+38), UDim2.new(1,-16,0,16), C(120,120,140), Enum.TextXAlignment.Left, 9)
 
+    -- ── alt animations ──
+    local aY = qY + 62
+    F.makeDivider(pg, aY, THEMES[currentThemeName].accent)
+    local aTitle = F.makeLabel(pg, "ALT ANIMATIONS", UDim2.new(0,8,0,aY+6), UDim2.new(0,200,0,18),
+        C(255,80,180), Enum.TextXAlignment.Left, 11)
+    aTitle.Font = Enum.Font.GothamBold
+    F.regText(aTitle)
+    local aHelp = F.makeLabel(pg, "A second set of poses, like FNF's alt animations. Press ALT above the notes to edit it. An ALT note left blank plays its normal pose.",
+        UDim2.new(0,8,0,aY+24), UDim2.new(1,-16,0,28), C(130,130,150), Enum.TextXAlignment.Left, 9)
+    aHelp.TextWrapped = true
+
+    F.makeLabel(pg, "KEY", UDim2.new(0,8,0,aY+58), UDim2.new(0,30,0,26), C(160,160,160), Enum.TextXAlignment.Left, 10)
+    local altKeyBtn = F.makeBtn(pg, Cut.altKey, UDim2.new(0,40,0,aY+58), UDim2.new(0,84,0,26), C(25,35,48), nil, 10)
+    altKeyBtn.MouseButton1Click:Connect(function()
+        altKeyBtn.Text = "..."
+        altKeyBtn.BackgroundColor3 = C(0,200,255)
+        Cut.altPicking = true
+        local conn; conn = F.own(UserInputService.InputBegan:Connect(function(inp)
+            if inp.KeyCode and inp.KeyCode.Name ~= "Unknown" and not inp.KeyCode.Name:match("Mouse") then
+                Cut.altKey = inp.KeyCode.Name
+                altKeyBtn.Text = Cut.altKey
+                altKeyBtn.BackgroundColor3 = C(25,35,48)
+                conn:Disconnect()
+                -- the press that picked the key mustn't also switch ALT
+                task.delay(0.2, function() Cut.altPicking = false end)
+            end
+        end))
+    end)
+    local altModeBtn = F.makeBtn(pg, "", UDim2.new(0,130,0,aY+58), UDim2.new(0,112,0,26), C(35,35,55), nil, 9)
+    local function syncAltMode()
+        altModeBtn.Text = Cut.altHold and "KEY: HOLD" or "KEY: SWITCH"
+        altModeBtn.BackgroundColor3 = Cut.altHold and C(255,160,40) or C(35,35,55)
+    end
+    altModeBtn.MouseButton1Click:Connect(function()
+        Cut.altHold = not Cut.altHold
+        if Cut.altHold then Cut.altOn = false end   -- holding starts from off
+        syncAltMode()
+        Cut.altSync()
+    end)
+    syncAltMode()
+    Cut.altLbl = F.makeLabel(pg, "", UDim2.new(0,250,0,aY+58), UDim2.new(1,-258,0,26),
+        C(150,150,170), Enum.TextXAlignment.Left, 10)
+    Cut.altLbl.Font = Enum.Font.GothamBold
+    Cut.altLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+    F.makeLabel(pg, "POP OFF AFTER", UDim2.new(0,8,0,aY+92), UDim2.new(0,200,0,18),
+        C(160,160,160), Enum.TextXAlignment.Left, 10)
+    local comboLbl = F.makeLabel(pg, "", UDim2.new(0,246,0,aY+92), UDim2.new(0,150,0,18),
+        C(255,80,180), Enum.TextXAlignment.Right, 10)
+    F.regText(comboLbl)
+    local function syncCombo()
+        comboLbl.Text = (Cut.altCombo > 0) and (Cut.altCombo .. " notes in a row") or "OFF"
+    end
+    F.makeSlider(pg, UDim2.new(0,8,0,aY+112), UDim2.new(1,-16,0,12), 0, 100, Cut.altCombo, function(v)
+        Cut.altCombo = math.max(0, math.floor(v + 0.5))
+        syncCombo()
+        Cut.altSync()
+    end)
+    syncCombo()
+
+    F.makeLabel(pg, "A PAUSE THIS LONG ENDS THE RUN", UDim2.new(0,8,0,aY+132), UDim2.new(0,240,0,18),
+        C(160,160,160), Enum.TextXAlignment.Left, 10)
+    local pauseLbl = F.makeLabel(pg, string.format("%.1fs", Cut.altBreak), UDim2.new(0,306,0,aY+132),
+        UDim2.new(0,90,0,18), C(255,80,180), Enum.TextXAlignment.Right, 10)
+    F.regText(pauseLbl)
+    F.makeSlider(pg, UDim2.new(0,8,0,aY+152), UDim2.new(1,-16,0,12), 0.5, 6, Cut.altBreak, function(v)
+        Cut.altBreak = math.max(0.3, v)
+        pauseLbl.Text = string.format("%.1fs", Cut.altBreak)
+    end)
+    local popNote = F.makeLabel(pg, "Popping off: once you've hit that many notes in a row, the ALT set takes over until you stop for the pause above. OFF = only the key.",
+        UDim2.new(0,8,0,aY+170), UDim2.new(1,-16,0,28), C(120,120,140), Enum.TextXAlignment.Left, 9)
+    popNote.TextWrapped = true
+    Cut.altShown = F.altActive()
+    Cut.altSync()
+
     -- ── response ──
-    local rY = qY + 62
+    local rY = aY + 206
     F.makeDivider(pg, rY, THEMES[currentThemeName].accent)
     local rTitle = F.makeLabel(pg, "RESPONSE", UDim2.new(0,8,0,rY+6), UDim2.new(0,120,0,18),
         C(255,80,180), Enum.TextXAlignment.Left, 11)
@@ -20373,13 +20667,27 @@ end
 --  A slot holds the default animation and, for every note, its own
 --  animation and its in/out times. Slots live in library.json.
 -- ============================================================
-function Cut.snapshot(name)
-    local s = { name = name, id = cutterAnimId, slices = {} }
+function Cut.copySlices(src)
+    local out = {}
     for _, k in ipairs(ARROW_ORDER) do
-        local c = cutterSlices[k] or {}
-        s.slices[k] = { start = c.start or 0, stop = c.stop or 0, id = c.id or "" }
+        local c = src[k] or {}
+        out[k] = { start = c.start or 0, stop = c.stop or 0, id = c.id or "" }
     end
-    return s
+    return out
+end
+
+function Cut.altUsed(a)
+    if not a then return false end
+    if (a.id or "") ~= "" then return true end
+    for _, k in ipairs(ARROW_ORDER) do
+        if (a.slices[k].id or "") ~= "" then return true end
+    end
+    return false
+end
+
+function Cut.snapshot(name)
+    return { name = name, id = cutterAnimId, slices = Cut.copySlices(cutterSlices),
+        alt = { id = Cut.alt.id, slices = Cut.copySlices(Cut.alt.slices) } }
 end
 
 function Cut.slotSummary(s)
@@ -20387,8 +20695,11 @@ function Cut.slotSummary(s)
     for _, k in ipairs(ARROW_ORDER) do
         if (s.slices[k].id or "") ~= "" then own = own + 1 end
     end
-    if own > 0 then return own .. (own == 1 and " own anim" or " own anims") end
-    return (s.id ~= "") and ("anim " .. s.id:sub(1, 6) .. "…") or "no anim"
+    local txt
+    if own > 0 then txt = own .. (own == 1 and " own anim" or " own anims")
+    else txt = (s.id ~= "") and ("anim " .. s.id:sub(1, 6) .. "…") or "no anim" end
+    if Cut.altUsed(s.alt) then txt = txt .. " +alt" end
+    return txt
 end
 
 function Cut.applySlot(s, defBox)
@@ -20396,9 +20707,16 @@ function Cut.applySlot(s, defBox)
     for _, k in ipairs(ARROW_ORDER) do
         local v = s.slices[k]
         cutterSlices[k] = { start = v.start, stop = v.stop, id = v.id }
-        if Cut.idBoxes[k] then Cut.idBoxes[k].Text = v.id end
     end
-    if defBox then defBox.Text = cutterAnimId end
+    -- an older slot has no ALT set: the one you have stays
+    if s.alt then
+        Cut.alt.id = s.alt.id
+        Cut.alt.slices = Cut.copySlices(s.alt.slices)
+    end
+    for _, k in ipairs(ARROW_ORDER) do
+        if Cut.idBoxes[k] then Cut.idBoxes[k].Text = Cut.eset()[k].id or "" end
+    end
+    if defBox then defBox.Text = F.cutDefault(Cut.editAlt) end
     if Cut.refreshIdBoxes then Cut.refreshIdBoxes() end
     pcall(F.cutterLoadTrack)
     F.cutterWarm()
@@ -20634,7 +20952,7 @@ end
 function Lib.animUse(e, dir)
     if not F.cutterPut(e.id, dir, e.length) then return end
     local here = Lib.animHere[e.id]
-    local msg = dir .. " (cutter) now plays " .. e.name
+    local msg = dir .. Cut.setTag() .. " now plays " .. e.name
     if here == false then
         msg = msg .. " — ⚠ this game won't play it"
     elseif not cutterEnabled then
@@ -25216,7 +25534,7 @@ if LocalPlayer.Character then task.spawn(F.setupCharacter, LocalPlayer.Character
 F.own(LocalPlayer.CharacterAdded:Connect(function(c) task.spawn(F.setupCharacter, c) end))
 
 -- alt-tabbing away swallows the key-up: let go of anything still held
-F.own(UserInputService.WindowFocusReleased:Connect(function() F.releaseHeldRows() end))
+F.own(UserInputService.WindowFocusReleased:Connect(function() F.releaseHeldRows(); pcall(Cut.altFocusLost) end))
 
 task.spawn(F.setupMusicRemote)
 task.spawn(F.setupMatchRemote)
