@@ -33,6 +33,19 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.22.0
+      * NEW: SNAP MODE (FLY tab, POSES MOVE YOU). Every pose puts you at
+        its spot at once instead of gliding there, and with RETURN AFTER on
+        you snap back too. Each arrow has its own spot; hold two together
+        (UP and LEFT) and you're between them, let go of one and you snap
+        to the other. Your flying speed carries through a snap, so flying
+        fast never stalls, and it still stops short of walls.
+      * SMOOTH CAMERA (on by default): your view catches up with a snap in
+        a split second instead of jumping with you, so the screen doesn't
+        shake. Turn it off and the camera snaps with you.
+      * In SNAP MODE, HOW LONG THE MOVE TAKES is how long you stay at a
+        tapped pose before you snap back.
+
     v7.21.0
       * FLY: poses move you faster and smoother. SNAP WHEN A POSE CUTS IN
         no longer teleports you (that looked like lag when you posed fast):
@@ -607,7 +620,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.21.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.22.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -829,7 +842,9 @@ local Fly = {
     layout     = "FACE",    -- FACE: face to face with your opponent; SIDE: side to side, facing the screen
     returnHome = true,      -- drift back to your spot when you let go of the note
     returnTime = 0.35,      -- seconds the way back takes
-    snapCut    = false,     -- a pose that cuts into another's move puts you at its spot at once
+    snapCut    = false,     -- a pose that cuts into another's move gets there in a blink
+    snapAll    = false,     -- SNAP MODE: every pose (and the way back) puts you at its spot at once
+    snapCam    = true,      -- SMOOTH CAMERA: your view catches up with a snap instead of jumping with it
     hover      = true,      -- a gentle bob while you hang there
     lean       = true,      -- tilt into your moves
     anims      = true,      -- your character's swim animation while flying
@@ -839,6 +854,9 @@ local Fly = {
     home = nil, pos = nil, retOff = nil, held = {}, lastPose = 0, rot = nil, tilt = nil,
     partnerRoot = nil, partnerT = 0, facing = "",
     cur = nil, rushUntil = 0,   -- the pose offset you're at now; SNAP glides it fast until rushUntil
+    snapNow = false, snapShort = nil, snapParams = nil,   -- SNAP MODE: snap this frame; how far a wall kept you short
+    snapLater = false, snapLaterT = 0,                    -- SNAP MODE: a held note was let go (and when): to the others' spot once the pose has had its time
+    camOff = nil, camBase = nil,                          -- SMOOTH CAMERA: how far your view is still behind; the game's own offset
     tracks = nil, curAnim = nil, refreshUI = nil,
     withPlr = nil, refreshWith = nil, paintCopy = nil,   -- FLY WITH: the player you picked
 
@@ -3960,6 +3978,7 @@ function Save.collect()
         fly = { key = Fly.key, speed = Fly.speed, lookFly = Fly.lookFly, poseMove = Fly.poseMove,
                 poseDist = Fly.poseDist, poseTime = Fly.poseTime, layout = Fly.layout,
                 returnHome = Fly.returnHome, returnTime = Fly.returnTime, snapCut = Fly.snapCut, hover = Fly.hover,
+                snapAll = Fly.snapAll, snapCam = Fly.snapCam,
                 lean = Fly.lean, anims = Fly.anims },
 
         fall = Fall.saveData(),
@@ -5873,6 +5892,10 @@ Fly.UP = Vector3.new(0, 1, 0)
 Fly.ZERO = Vector3.new(0, 0, 0)
 Fly.SNAP_TIME = 0.04   -- seconds a pose that cuts in takes to get there (SNAP WHEN A POSE CUTS IN)
 Fly.POSE_MAX = 300     -- studs/s a pose's own move can reach (your flying stays under 80)
+Fly.CAM_GLIDE = 0.07   -- SMOOTH CAMERA: how quickly your view catches up with a snap (done in about 3x this)
+Fly.CAM_MAX = 16       -- studs your view is ever left behind
+Fly.SNAP_BOX = Vector3.new(1.6, 2.6, 0.8)   -- inside your body's colliding parts (root/torso, head) all round, so it never starts inside what you rest on
+Fly.LET_GO_GAP = 0.06  -- seconds: letting go of a held jump's notes a frame or two apart is one let-go, not two
 
 -- Who you fly with: the player picked in FLY WITH, else your FNF opponent.
 function Fly.who()
@@ -5924,11 +5947,28 @@ end
 -- FACE TO FACE: how far forward you can still go before you're right up
 -- against them, so LEFT never takes you through or past them.
 Fly.GAP = 4
-function Fly.roomAhead(face)
+function Fly.roomAhead(face, from)
     local pr = Fly.partnerRoot
     if not (pr and pr.Parent) then return math.huge end
-    local d = pr.Position - (Fly.home + Fly.retOff)
+    local d = pr.Position - (from or (Fly.home + Fly.retOff))
     return math.max(Vector3.new(d.X, 0, d.Z):Dot(face) - Fly.GAP, 0)
+end
+
+-- SNAP MODE with RETURN AFTER: where the notes you're holding put you. Each
+-- arrow has its own spot, a pose's distance from yours; two held at once
+-- (UP and LEFT) put you between them, LEFT and RIGHT together cancel out.
+function Fly.snapSpot()
+    local sum, n = Fly.ZERO, 0
+    for d in pairs(Fly.held) do
+        local v = Fly.dirVec(d)
+        if v then
+            local dist = Fly.poseDist
+            if d == "LEFT" and Fly.layout ~= "SIDE" then dist = math.min(dist, Fly.roomAhead(v, Fly.home)) end
+            sum, n = sum + v * dist, n + 1
+        end
+    end
+    if n > 1 and sum.Magnitude > Fly.poseDist then sum = sum.Unit * Fly.poseDist end
+    return sum
 end
 
 function Fly.onPose(dir)
@@ -5940,12 +5980,18 @@ function Fly.onPose(dir)
     -- or its note is still held
     local cut = (now - Fly.lastPose < Fly.poseTime * 1.2) or next(Fly.held) ~= nil
         or (Fly.returnHome and Fly.retOff.Magnitude > 0.05)
-    if Fly.snapCut and cut then Fly.rushUntil = now + Fly.SNAP_TIME * 2 end
+    if Fly.snapAll then
+        Fly.snapNow = true                     -- SNAP MODE: there at once (Fly.step does it)
+    elseif Fly.snapCut and cut then
+        Fly.rushUntil = now + Fly.SNAP_TIME * 2
+    end
     Fly.held[dir] = true
     Fly.lastPose = now
     local dist = Fly.poseDist
     if dir == "LEFT" and Fly.layout ~= "SIDE" then dist = math.min(dist, Fly.roomAhead(step)) end
-    if Fly.returnHome then
+    if Fly.returnHome and Fly.snapAll then
+        Fly.retOff = Fly.snapSpot()            -- SNAP MODE: each arrow has its own spot
+    elseif Fly.returnHome then
         local o = Fly.retOff + step * dist
         local cap = Fly.poseDist * 2           -- mashing one way doesn't send you off for miles
         if o.Magnitude > cap then o = o.Unit * cap end
@@ -5960,6 +6006,50 @@ end
 function Fly.onRelease(dir)
     Fly.held[dir] = nil
     Air.held[dir] = nil
+    -- SNAP MODE: let go of one of two held notes and you go to the other one's
+    -- spot, once this pose has had its time (Fly.step: all of this frame's
+    -- releases are in by then, so letting go of a jump isn't an extra snap)
+    if Fly.snapAll and Fly.returnHome and Fly.poseMove and Fly.enabled and Fly.home
+        and next(Fly.held) ~= nil and not (Air.on or Fly.tug.on) then
+        Fly.snapLater, Fly.snapLaterT = true, os.clock()
+    end
+end
+
+-- SNAP MODE: puts you d further at once. The root is moved, not stopped, so
+-- your flying speed carries on through it. Stops short of a wall in the way
+-- so it never puts you inside anything. Returns how far you really went.
+function Fly.snapShift(root, d)
+    local len = d.Magnitude
+    if len < 1e-3 then return Fly.ZERO end
+    local params = Fly.snapParams
+    if not params then
+        params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.IgnoreWater = true                        -- you fly into water: it isn't a wall
+        pcall(function() params.RespectCanCollide = true end)
+        Fly.snapParams = params
+    end
+    params.FilterDescendantsInstances = { root.Parent }
+    pcall(function() params.CollisionGroup = root.CollisionGroup end)   -- only what your body really bumps into
+    local from = root.Position
+    local clear = len
+    local hit = Workspace:Raycast(from, d + d.Unit * 2, params)    -- your middle: 2 studs further, room for your body
+    if hit then clear = math.min(clear, (hit.Position - from).Magnitude - 2) end
+    -- and a box a bit smaller than your body, for rails, poles and edges your middle misses
+    local ok, box = pcall(function()
+        return Workspace:Blockcast(root.CFrame * CFrame.new(0, 0.5, 0), Fly.SNAP_BOX, d + d.Unit * 0.3, params)
+    end)
+    if ok and box then clear = math.min(clear, box.Distance - 0.3) end
+    local moved = d.Unit * math.clamp(clear, 0, len)
+    if moved.Magnitude > 1e-3 then root.CFrame = root.CFrame + moved end
+    return moved
+end
+
+-- SMOOTH CAMERA: hand the camera back exactly as the game had it
+function Fly.camRestore(hum)
+    if Fly.camOff == nil then return end
+    Fly.camOff = nil
+    if hum and hum.Parent then pcall(function() hum.CameraOffset = Fly.camBase or Fly.ZERO end) end
 end
 
 -- Your character's own swim animations (R15 has them), else its idle.
@@ -6043,6 +6133,7 @@ function Fly.start()
     Fly.retOff, Fly.held, Fly.tilt, Fly.lastPose = Fly.ZERO, {}, Fly.ZERO, 0
     Fly.cur = root.Position - Fly.home      -- lift off from where you stand
     Fly.rushUntil = 0
+    Fly.snapNow, Fly.snapShort, Fly.snapLater, Fly.camOff = false, nil, false, nil
     local look = root.CFrame.LookVector
     local flat = Vector3.new(look.X, 0, look.Z)
     Fly.rot = CFrame.lookAt(Fly.ZERO, (flat.Magnitude > 1e-3) and flat.Unit or Vector3.new(0, 0, -1))
@@ -6077,6 +6168,7 @@ function Fly.stop(reason)
     Fly.lv, Fly.att = nil, nil
     Fly.stopAnims()
     local hum, root = Fly.hum, Fly.root
+    Fly.camRestore(hum)
     if hum and hum.Parent then
         pcall(function()
             hum.PlatformStand = false
@@ -6154,10 +6246,25 @@ function Fly.step(dt)
     stepV = Air.cap(stepV, dt)      -- never past Air.MAX studs/s (but for falling, in a dive)
     Fly.home = Fly.home + stepV
 
+    -- SNAP MODE: a held note was let go: to the spot of the ones still held,
+    -- once the pose has had its time (all let go: the way back does it)
+    if Fly.snapLater then
+        if next(Fly.held) == nil or not (Fly.snapAll and Fly.returnHome) or Air.on or Fly.tug.on then
+            Fly.snapLater = false
+        elseif now - Fly.lastPose > Fly.poseTime and now - Fly.snapLaterT > Fly.LET_GO_GAP then
+            Fly.snapLater = false
+            Fly.retOff, Fly.snapNow = Fly.snapSpot(), true
+        end
+    end
     -- after a pose: back to your spot once every note is let go
     if Fly.returnHome and next(Fly.held) == nil and now - Fly.lastPose > Fly.poseTime then
-        Fly.retOff = Fly.retOff * math.exp(-dt * 3 / math.max(Fly.returnTime, 0.05))
-        if Fly.retOff.Magnitude < 0.01 then Fly.retOff = Fly.ZERO end
+        if Fly.snapAll then
+            -- SNAP MODE: straight back
+            if Fly.retOff.Magnitude > 0 then Fly.retOff, Fly.snapNow = Fly.ZERO, true end
+        else
+            Fly.retOff = Fly.retOff * math.exp(-dt * 3 / math.max(Fly.returnTime, 0.05))
+            if Fly.retOff.Magnitude < 0.01 then Fly.retOff = Fly.ZERO end
+        end
     end
     local busy = Air.on or Fly.tug.on
     local bob = (Fly.hover and not busy) and Vector3.new(0, math.sin(now * 2.2) * 0.3, 0) or Fly.ZERO
@@ -6168,11 +6275,39 @@ function Fly.step(dt)
     -- Easing the whole spot made you trail behind it when flying fast, and a
     -- snap then jumped that gap too, which looked like lag.
     local prev, prevCur = Fly.pos, (Fly.cur or Fly.ZERO)
+    if not Fly.snapAll then Fly.snapShort = nil end
     if busy then
+        Fly.snapNow, Fly.snapShort, Fly.snapLater = false, nil, false
         Fly.cur = Fly.retOff        -- the fight's and the tug's moves glide by themselves, 40 studs a second at most
+    elseif Fly.snapNow then
+        -- SNAP MODE: the whole pose move at once
+        Fly.snapNow = false
+        local want = Fly.retOff - prevCur
+        local moved = Fly.snapShift(root, want)
+        if Fly.returnHome then
+            -- a wall kept you short: you stay there, and the way back is still to your spot
+            Fly.cur = prevCur + moved
+            Fly.snapShort = Fly.retOff - Fly.cur
+            -- heading back to your own spot: never left stuck short of it. The
+            -- glide finishes the way (the wall stops you, like with SNAP MODE off)
+            if Fly.retOff.Magnitude < 1e-4 then Fly.snapShort = nil end
+        else
+            -- every pose moves your spot for good: as far as you got
+            Fly.home = Fly.home + (moved - want)
+            Fly.cur, Fly.snapShort = Fly.retOff, nil
+        end
+        prev, prevCur = prev + moved, Fly.cur      -- done already: not part of this frame's speed
+        if Fly.snapCam and moved.Magnitude > 1e-3 then
+            -- SMOOTH CAMERA: your view stays where it was and catches up (end of this function)
+            if Fly.camOff == nil then Fly.camBase = hum.CameraOffset end
+            local behind = (Fly.camOff or Fly.ZERO) - moved
+            if behind.Magnitude > Fly.CAM_MAX then behind = behind.Unit * Fly.CAM_MAX end
+            Fly.camOff = behind
+        end
     else
         local tau = (now < Fly.rushUntil) and Fly.SNAP_TIME or Fly.poseTime
-        Fly.cur = prevCur + (Fly.retOff - prevCur) * (1 - math.exp(-dt * 3 / math.max(tau, 0.01)))
+        local aim = Fly.retOff - (Fly.snapShort or Fly.ZERO)     -- SNAP MODE: not on into the wall that stopped you
+        Fly.cur = prevCur + (aim - prevCur) * (1 - math.exp(-dt * 3 / math.max(tau, 0.01)))
     end
     Fly.pos = Fly.home + Fly.cur + bob
     local ff = (Fly.pos - prev) / dt
@@ -6224,6 +6359,21 @@ function Fly.step(dt)
     Air.vibrate(root, rot, dt, now)        -- root.CFrame: shaking in a clash, else just turned
     Air.show.redraw()                      -- turned after the show drew you: drawn again where it had you
     root.AssemblyAngularVelocity = Fly.ZERO
+
+    -- SMOOTH CAMERA: the camera follows your root plus Humanoid.CameraOffset
+    -- (in the root's own space), so offsetting it back by the snap keeps your
+    -- view where it was; the offset then shrinks away and the view catches up.
+    if Fly.camOff then
+        local base = Fly.camBase or Fly.ZERO
+        local behind = Fly.snapCam and Fly.camOff * math.exp(-dt / Fly.CAM_GLIDE) or Fly.ZERO
+        if behind.Magnitude < 0.02 then
+            Fly.camOff = nil
+            pcall(function() hum.CameraOffset = base end)
+        else
+            Fly.camOff = behind
+            pcall(function() hum.CameraOffset = base + root.CFrame:VectorToObjectSpace(behind) end)
+        end
+    end
 
     Fly.animStep(actual.Magnitude)
 end
@@ -22671,6 +22821,7 @@ function F.buildTab_Fly(pages)
                     how = "face to face: nobody picked, facing where the camera looks"
                 end
                 local spd = (Fly.root and Fly.root.Parent) and Fly.root.AssemblyLinearVelocity.Magnitude or 0
+                if Fly.snapAll and not (Air.on or Fly.tug.on) then how = how .. "  |  snap mode" end
                 status.Text = string.format("flying  |  %.0f studs/s  |  %s", spd, how)
                 status.TextColor3 = C(120,220,255)
             else
@@ -22720,13 +22871,16 @@ function F.buildTab_Fly(pages)
     toggle(8, 190, "poseMove", "POSE MOVES: ON", "POSE MOVES: OFF")
     toggle(206, 190, "returnHome", "RETURN AFTER: ON", "RETURN AFTER: OFF")
     y = y + 30
+    toggle(8, 190, "snapAll", "SNAP MODE: ON", "SNAP MODE: OFF")
+    toggle(206, 190, "snapCam", "SMOOTH CAMERA: ON", "SMOOTH CAMERA: OFF")
+    y = y + 30
     toggle(8, 388, "snapCut", "SNAP WHEN A POSE CUTS IN: ON", "SNAP WHEN A POSE CUTS IN: OFF")
     y = y + 30
-    local rh = F.makeLabel(pg, "RETURN AFTER on: you drift back to your spot when you let go of the note. Off: every pose moves you for good. SNAP WHEN A POSE CUTS IN: a pose pressed while the last one is still moving you (or bringing you back, or still held) gets to its spot in a blink (about 0.04s) instead of taking the full move time. No teleport, so it stays smooth.",
-        UDim2.new(0,8,0,y), UDim2.new(1,-16,0,52), C(130,130,150), Enum.TextXAlignment.Left, 9)
+    local rh = F.makeLabel(pg, "RETURN AFTER on: you drift back to your spot when you let go of the note. Off: every pose moves you for good. SNAP MODE: every pose puts you at its spot at once, no glide, and with RETURN AFTER you snap back too. Each arrow has its own spot; hold two and you're between them. HOW LONG THE MOVE TAKES is then how long you stay after a tap. SMOOTH CAMERA: your view catches up with a snap instead of jumping with you. SNAP WHEN A POSE CUTS IN (SNAP MODE off): a pose pressed while the last one is still moving you gets there in a blink (about 0.04s).",
+        UDim2.new(0,8,0,y), UDim2.new(1,-16,0,100), C(130,130,150), Enum.TextXAlignment.Left, 9)
     rh.TextWrapped = true
     rh.TextYAlignment = Enum.TextYAlignment.Top
-    y = y + 56
+    y = y + 104
 
     -- copy someone's arrows: when they hit one, you fly that way too
     local cpBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,190,0,26), C(35,35,55), nil, 9)
