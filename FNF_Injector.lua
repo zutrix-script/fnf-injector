@@ -33,6 +33,17 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.23.0
+      * NEW: the FLOAT tab (key I). You rise to your spot and hang there,
+        swaying. Two kinds: INFINITY SIGN drifts you along a sideways 8,
+        UP AND DOWN is a slow rise and fall. You set how high your spot
+        is, how many seconds the way up takes, how far you sway and how
+        long one sway takes, and can change all of it while you float.
+        Everyone sees it. It stops under roofs and stays off the floor.
+      * Floating, the move keys drift you slowly, and your poses can move
+        you like in FLY (off by default). The FLY key lets you fly on from
+        where you float, and the FLOAT key floats you from where you fly.
+
     v7.22.1
       * FLY: the same speed at any FPS. Above 240 FPS you flew up to twice
         your speed and your view caught up with a snap quicker, so flying
@@ -630,7 +641,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.22.1"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.23.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -870,6 +881,27 @@ local Fly = {
     camOff = nil, camBase = nil,                          -- SMOOTH CAMERA: how far your view is still behind; the game's own offset
     tracks = nil, curAnim = nil, refreshUI = nil,
     withPlr = nil, refreshWith = nil, paintCopy = nil,   -- FLY WITH: the player you picked
+
+    bobK = 1,               -- HOVER BOB fades out while you float, and back in
+
+    -- FLOAT (see FLOAT)
+    float = {
+        key    = "I",
+        kind   = "INFINITY",  -- INFINITY: along a sideways 8; UPDOWN: straight up and down
+        height = 8,         -- studs up from where you start to the spot you float at
+        rise   = 3,         -- seconds the way up takes
+        size   = 2,         -- studs you sway to each side of your spot
+        sway   = 4,         -- seconds one sway takes
+        steer  = true,      -- the move keys drift you
+        poses  = false,     -- your poses move you, like in FLY
+        lean   = true,      -- tilt into the sway
+        anims  = true,      -- your character's swim idle while floating
+        -- live
+        on = false, starting = false, note = nil, refreshUI = nil,
+        went = 0, from = 0, to = 0, p = 1,      -- studs up so far, and the way up you're on: from, to, how much of it is done
+        slack = 0,                              -- how far a lag spike may have carried you off
+        amp = 0, ramp = 0, angle = 0, mix = 1, side = nil,   -- the sway: how wide now, how far round, how much of an 8, which way is sideways
+    },
 
     -- AIR TUG OF WAR (see AIR TUG OF WAR)
     tug = {
@@ -3547,6 +3579,7 @@ function Keys.rows()
     add(Boss.key, "Boss battle view")
     add(Ride.key, "Ride lock")
     add(Fly.key, "Fly")
+    add(Fly.float.key, "Float")
     add(Fall.key, "Fall")
     add(Copy.npc.key, "Stop NPC rap")
     add(Arms.keyName(Arms.key), "Arms (mixed animations)")
@@ -3993,6 +4026,7 @@ function Save.collect()
                 lean = Fly.lean, anims = Fly.anims },
 
         fall = Fall.saveData(),
+        float = Fly.floatSave(),
 
         air = Air.saveData(),
         flyTug = Fly.tugSave(),
@@ -4267,6 +4301,7 @@ function Save.apply(d, silentUi)
     sec("flyTug",  function() Fly.tugLoad(d.flyTug) end)
     sec("npcRap",  function() Copy.npcLoad(d.npcRap) end)
     sec("fall",    function() Fall.loadData(d.fall) end)
+    sec("float",   function() Fly.floatLoad(d.float) end)
     sec("idle",    function()
         if type(d.idle) ~= "table" then return end
         Idle.id = type(d.idle.id) == "string" and d.idle.id:gsub("%D", "") or ""
@@ -5982,8 +6017,14 @@ function Fly.snapSpot()
     return sum
 end
 
+-- POSE MOVES in FLY; floating, FLOAT's own switch
+function Fly.posesMove()
+    if Fly.float.on then return Fly.float.poses end
+    return Fly.poseMove
+end
+
 function Fly.onPose(dir)
-    if not (Fly.enabled and Fly.poseMove and Fly.home) then return end
+    if not (Fly.enabled and Fly.posesMove() and Fly.home) then return end
     local step = Fly.dirVec(dir)
     if not step then return end
     local now = os.clock()
@@ -6020,7 +6061,7 @@ function Fly.onRelease(dir)
     -- SNAP MODE: let go of one of two held notes and you go to the other one's
     -- spot, once this pose has had its time (Fly.step: all of this frame's
     -- releases are in by then, so letting go of a jump isn't an extra snap)
-    if Fly.snapAll and Fly.returnHome and Fly.poseMove and Fly.enabled and Fly.home
+    if Fly.snapAll and Fly.returnHome and Fly.posesMove() and Fly.enabled and Fly.home
         and next(Fly.held) ~= nil and not (Air.on or Fly.tug.on) then
         Fly.snapLater, Fly.snapLaterT = true, os.clock()
     end
@@ -6101,7 +6142,9 @@ function Fly.loadAnims(hum)
 end
 
 function Fly.animStep(speed)
-    if not Fly.anims then
+    local anims = Fly.anims
+    if Fly.float.on then anims, speed = Fly.float.anims, 0 end     -- floating: always the calm one, however you sway
+    if not anims then
         if Fly.curAnim then Fly.stopAnims() end
         return
     end
@@ -6118,17 +6161,188 @@ function Fly.animStep(speed)
     if not t.IsPlaying then t:Play(0.25) end
 end
 
+-- ============================================================
+--  FLOAT (its own tab)
+--  You rise to a spot over where you started, HOW MANY SECONDS set by
+--  you, and hang there swaying: along an infinity sign, or straight up
+--  and down. It's flying with another way to hang in the air, so walls,
+--  who you face and COPY THEIR ARROWS work like they do in FLY.
+-- ============================================================
+Fly.FLOAT_MAX = 40       -- studs/s, everything together (your poses' own moves go like in FLY)
+Fly.FLOAT_UP = 30        -- studs/s on the way up: a far spot in too few seconds takes longer
+Fly.FLOAT_SWAY = 25      -- studs/s of sway: a big sway in too few seconds takes longer
+Fly.FLOAT_DRIFT = 10     -- studs/s with the move keys
+Fly.FLOAT_LIMIT = { height = { 0, 200 }, rise = { 0.2, 120 }, size = { 0, 20 }, sway = { 0.5, 60 } }   -- typed past the slider
+
+-- Seconds the way over d studs really takes.
+function Fly.floatSpan(d)
+    return math.max(Fly.float.rise, 1.5 * math.abs(d) / Fly.FLOAT_UP, 0.05)     -- easing in and out, the middle goes 1.5 times as fast
+end
+
+-- Seconds one sway really takes.
+function Fly.floatSwaySpan()
+    local T = Fly.float
+    return math.max(T.sway, 2 * math.pi * T.size * ((T.kind == "UPDOWN") and 1 or 1.42) / Fly.FLOAT_SWAY, 0.1)
+end
+
+-- Head for the height that's set. Not into a roof, and never so low that
+-- the sway scrapes the floor.
+function Fly.floatGoTo()
+    local T, root = Fly.float, Fly.root
+    if not (T.on and root and root.Parent and Fly.home) then return end
+    local to, why = T.height, nil
+    local reach = (T.kind == "UPDOWN") and T.size or T.size / 2     -- an 8 is half as tall as it's wide
+    local here = T.went + root.Position.Y - Fly.home.Y              -- how high your body is right now
+    local ok, gap = pcall(function()
+        Fall.stand = Fall.standHeight(Fly.hum, root)
+        return Fall.floorGap(root.Position)
+    end)
+    if ok and gap and to < here - gap + reach + 0.3 then
+        to, why = here - gap + reach + 0.3, "a bit higher, so the sway stays off the floor"
+    end
+    local climb = to + reach - here
+    if climb > 0 then
+        local room = Fly.roomFor(root, Fly.UP * climb)
+        if room < climb - 0.01 then
+            local under = math.max(here + room - reach, math.min(to, T.went))     -- a low roof doesn't push you down
+            if under < to - 0.05 then to, why = under, "under the roof that's in the way" end
+        end
+    end
+    T.note = why
+    if math.abs(to - T.to) < 0.05 then return end       -- on your way there already
+    T.from, T.to, T.p = T.went, to, 0
+end
+
+function Fly.floatStart()
+    local T = Fly.float
+    if T.on then return true end
+    if Air.on then Air.stop("floating instead") end
+    if Fly.tug.on then Fly.tugStop("floating instead") end
+    if not Fly.enabled then
+        T.starting = true
+        local ok = Fly.start()
+        T.starting = false
+        if not ok then return false end
+    end
+    T.on = true
+    T.went, T.from, T.to, T.p, T.ramp, T.slack = 0, 0, 0, 1, 0, 0
+    if T.amp < 0.05 then                    -- else you're back before the last sway faded: carry on from it
+        T.angle, T.mix, T.side = 0, (T.kind == "UPDOWN") and 0 or 1, nil
+    end
+    Fly.floatGoTo()
+    Fly.repaint()
+    if T.p < 1 then
+        F.notify(string.format("Floating up %.0f studs in %.1f s", T.to, Fly.floatSpan(T.to)), "success")
+    else
+        F.notify("Floating", "success")
+    end
+    return true
+end
+
+-- Done floating, still in the air: you fly on from where you are.
+function Fly.floatEnd()
+    local T = Fly.float
+    if not T.on then return end
+    T.on, T.note = false, nil
+    Fly.repaint()
+end
+
+function Fly.floatToggle()
+    if Fly.float.on then Fly.stop() else Fly.floatStart() end
+end
+
+function Fly.repaint()
+    if Fly.refreshUI then pcall(Fly.refreshUI) end
+    if Fly.float.refreshUI then pcall(Fly.float.refreshUI) end
+end
+
+-- Every frame, from Fly.step: how far up you go this frame, and where in
+-- the sway you are. Once you stop floating the sway fades out.
+function Fly.floatStep(dt, right)
+    local T = Fly.float
+    local up = 0
+    local pr = Fly.partnerRoot
+    if Fly.layout ~= "SIDE" and pr and pr.Parent then
+        -- sideways as seen from your spot, not from your body: up close you
+        -- turn to them all the time, and the 8 would turn with you
+        local d = pr.Position - Fly.home
+        d = Vector3.new(d.X, 0, d.Z)
+        right = (d.Magnitude > 1) and d.Unit:Cross(Fly.UP) or T.side or right
+    end
+    if T.on then
+        if T.p < 1 then
+            T.p = math.min(T.p + dt / Fly.floatSpan(T.to - T.from), 1)
+            local went = T.from + (T.to - T.from) * T.p * T.p * (3 - 2 * T.p)     -- eases off and eases in
+            up, T.went = went - T.went, went
+        end
+        T.ramp = math.max(T.ramp, T.p)          -- the sway grows as you get there
+    elseif T.amp == 0 then
+        return Fly.ZERO, Fly.ZERO
+    end
+    local want = T.on and T.size * T.ramp or 0
+    T.amp = T.amp + (want - T.amp) * (1 - math.exp(-dt * 4))
+    if not T.on and T.amp < 0.01 then T.amp = 0 end
+    T.mix = T.mix + (((T.kind == "UPDOWN") and 0 or 1) - T.mix) * (1 - math.exp(-dt * 3))     -- one kind melts into the other
+    T.side = T.side and T.side:Lerp(right, 1 - math.exp(-dt * 4)) or right
+    T.angle = (T.angle + 2 * math.pi * dt / Fly.floatSwaySpan()) % (2 * math.pi)
+    local s = math.sin(T.angle)
+    local y = s * (1 - T.mix) + 0.5 * math.sin(2 * T.angle) * T.mix
+    return Fly.UP * up, T.side * (T.amp * T.mix * s) + Fly.UP * (T.amp * y)
+end
+
+-- the FLOAT tab's status line
+function Fly.floatStatus()
+    local T = Fly.float
+    if not T.on then
+        if Fly.enabled then return "flying — START FLOAT floats you from where you are", false end
+        return "not floating — press START FLOAT or " .. tostring(T.key), false
+    end
+    local text
+    if T.p < 1 then
+        text = string.format("%s  |  %.1f s to go  |  %.1f of %.1f studs", (T.to < T.from) and "going down" or "going up",
+            (1 - T.p) * Fly.floatSpan(T.to - T.from), T.went, T.to)
+    else
+        text = string.format("floating  |  %s  |  %.1f studs up", (T.kind == "UPDOWN") and "up and down" or "infinity sign", T.went)
+    end
+    if T.note then text = text .. "  |  " .. T.note end
+    return text, true
+end
+
+-- ---------- save / load ----------
+function Fly.floatSave()
+    local T = Fly.float
+    return { key = T.key, kind = T.kind, height = T.height, rise = T.rise, size = T.size, sway = T.sway,
+             steer = T.steer, poses = T.poses, lean = T.lean, anims = T.anims }
+end
+
+function Fly.floatLoad(d)
+    if type(d) ~= "table" then return end
+    local T = Fly.float
+    for _, k in ipairs({ "steer", "poses", "lean", "anims" }) do
+        if type(d[k]) == "boolean" then T[k] = d[k] end
+    end
+    for k, lim in pairs(Fly.FLOAT_LIMIT) do
+        T[k] = F.sliderLoad(d[k], lim[1], lim[2], lim) or T[k]
+    end
+    if type(d.key) == "string" and d.key ~= "" then T.key = d.key end
+    if d.kind == "INFINITY" or d.kind == "UPDOWN" then T.kind = d.kind end
+    Fly.floatGoTo()         -- floating right now: on to the loaded height
+end
+
 function Fly.start()
     if Fly.enabled then return true end
+    local floating = Fly.float.starting
     local char = character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not root or not hum or hum.Health <= 0 then
-        if not (Air.starting or Fly.tug.starting) then F.notify("No character to fly with", "warn") end
+        if not (Air.starting or Fly.tug.starting) then
+            F.notify(floating and "No character to float with" or "No character to fly with", "warn")
+        end
         return false
     end
-    if Ride.enabled then Ride.unlock("flying instead") end
-    if Fall.on then Fall.stop("flying instead") end
+    if Ride.enabled then Ride.unlock(floating and "floating instead" or "flying instead") end
+    if Fall.on then Fall.stop(floating and "floating instead" or "flying instead") end
 
     local att = Instance.new("Attachment")
     att.Name = "FNFFlyAtt"
@@ -6146,13 +6360,14 @@ function Fly.start()
     Fly.savedAuto = hum.AutoRotate
     hum.AutoRotate = false
     hum.PlatformStand = true
-    Fly.home = root.Position + Vector3.new(0, 2, 0)     -- a little lift-off
+    Fly.home = root.Position + Vector3.new(0, floating and 0 or 2, 0)     -- a little lift-off (FLOAT has its own way up)
     Fly.pos = root.Position
     Fly.retOff, Fly.held, Fly.tilt, Fly.lastPose = Fly.ZERO, {}, Fly.ZERO, 0
     Fly.cur = root.Position - Fly.home      -- lift off from where you stand
     Fly.rushUntil = 0
     Fly.snapNow, Fly.snapShort, Fly.snapLater, Fly.camOff = false, nil, false, nil
     Fly.posing = false
+    Fly.float.amp, Fly.bobK = 0, floating and 0 or 1
     local look = root.CFrame.LookVector
     local flat = Vector3.new(look.X, 0, look.Z)
     Fly.rot = CFrame.lookAt(Fly.ZERO, (flat.Magnitude > 1e-3) and flat.Unit or Vector3.new(0, 0, -1))
@@ -6168,8 +6383,8 @@ function Fly.start()
             Fly.stop("something went wrong")
         end
     end))
-    if Fly.refreshUI then Fly.refreshUI() end
-    if not (Air.starting or Fly.tug.starting) then     -- AERIAL FIGHT / AIR TUG OF WAR took off: no text on screen
+    Fly.repaint()
+    if not (Air.starting or Fly.tug.starting or floating) then     -- AERIAL FIGHT / AIR TUG OF WAR took off: no text on screen (FLOAT says its own)
         F.notify("Flying — move keys to fly, Space up, Ctrl down, your poses move you", "success")
     end
     return true
@@ -6178,6 +6393,8 @@ end
 function Fly.stop(reason)
     if not Fly.enabled then return end
     Fly.enabled = false
+    local was = Fly.float.on and "floating" or "flying"
+    Fly.float.on, Fly.float.note, Fly.float.amp = false, nil, 0
     local quiet = Air.on or Fly.tug.on     -- AERIAL FIGHT / AIR TUG OF WAR: the FLY tab says why, not the screen
     if Air.on then Air.stop(reason or "you landed") end
     if Fly.tug.on then Fly.tugStop(reason or "you landed") end
@@ -6211,12 +6428,15 @@ function Fly.stop(reason)
     Fly.root, Fly.hum, Fly.savedAuto, Fly.home, Fly.pos = nil, nil, nil, nil, nil
     Fly.partnerRoot, Fly.facing = nil, ""
     Air.spinSt.ang, Air.spinSt.rate = 0, 0
-    if Fly.refreshUI then Fly.refreshUI() end
-    if not quiet then F.notify(reason and ("Stopped flying — " .. reason) or "Stopped flying", "info") end
+    Fly.repaint()
+    if not quiet then F.notify(reason and ("Stopped " .. was .. " — " .. reason) or "Stopped " .. was, "info") end
 end
 
 function Fly.toggle()
-    if Fly.enabled then Fly.stop() else Fly.start() end
+    if Fly.float.on then
+        Fly.floatEnd()                          -- floating: you fly on from where you are
+        F.notify("Flying from here — the FLY key again lands you", "success")
+    elseif Fly.enabled then Fly.stop() else Fly.start() end
 end
 
 function Fly.step(dt)
@@ -6229,6 +6449,7 @@ function Fly.step(dt)
         Fly.stop("the game removed the fly force")
         return
     end
+    local hitch = dt - 1/15               -- a lag spike: your body went on for longer than we count
     dt = math.clamp(dt, 1/2000, 1/15)     -- the real frame time: a floor of 1/240 made you up to twice as fast above 240 FPS
     local now = os.clock()
     if not hum.PlatformStand then hum.PlatformStand = true end   -- the game may switch it back
@@ -6238,7 +6459,10 @@ function Fly.step(dt)
         local r, name = Fly.partner()
         Fly.partnerRoot, Fly.facing = r, name or ""
     end
-    local face = Fly.frame()
+    local T = Fly.float
+    if T.on and (Air.on or Fly.tug.on) then Fly.floatEnd() end     -- a fight or a tug took over
+    local face, right = Fly.frame()
+    local floatUp, sway = Fly.floatStep(dt, right)
     local airMove = Air.on and Air.step(dt, now) or Fly.ZERO     -- AERIAL FIGHT: dashes, bounces, knockback, cruise
     local tugMove = Fly.tug.on and Fly.tugStep(dt) or Fly.ZERO    -- AIR TUG OF WAR: your notes and theirs
 
@@ -6248,7 +6472,7 @@ function Fly.step(dt)
     local cam = Workspace.CurrentCamera
     if md.Magnitude > 0.05 then
         move = md
-        if Fly.lookFly and cam then
+        if Fly.lookFly and cam and not T.on then        -- floating, forward stays level
             local cl = cam.CFrame.LookVector
             local flat = Vector3.new(cl.X, 0, cl.Z)
             if flat.Magnitude > 1e-3 then
@@ -6265,7 +6489,9 @@ function Fly.step(dt)
         if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then move = move - Fly.UP end
     end
     if move.Magnitude > 1 then move = move.Unit end
-    local stepV = move * math.clamp(Fly.speed, 2, 40) * dt + airMove + tugMove
+    local speed = math.clamp(Fly.speed, 2, 40)
+    if T.on then speed = T.steer and Fly.FLOAT_DRIFT or 0 end
+    local stepV = move * speed * dt + airMove + tugMove + floatUp
     stepV = Air.cap(stepV, dt)      -- never past Air.MAX studs/s (but for falling, in a dive)
     Fly.home = Fly.home + stepV
 
@@ -6290,7 +6516,9 @@ function Fly.step(dt)
         end
     end
     local busy = Air.on or Fly.tug.on
-    local bob = (Fly.hover and not busy) and Vector3.new(0, math.sin(now * 2.2) * 0.3, 0) or Fly.ZERO
+    Fly.bobK = Fly.bobK + ((T.on and 0 or 1) - Fly.bobK) * (1 - math.exp(-dt * 4))
+    local bob = (Fly.hover and not busy) and Vector3.new(0, math.sin(now * 2.2) * 0.3 * Fly.bobK, 0) or Fly.ZERO
+    bob = bob + sway                            -- FLOAT: along the infinity sign, or up and down
 
     -- Where you're steered: your spot exactly (the move keys, the fight and the
     -- tug never lag behind it), plus the pose's offset, which eases over HOW
@@ -6345,6 +6573,11 @@ function Fly.step(dt)
     -- (one fast frame on its own can be past 5 studs: that isn't a wall)
     local err = Fly.pos + Air.jit - root.Position      -- a clash's shake is meant: don't pull against it
     local leash = math.max(5, (Fly.pos - prev).Magnitude * 1.25 + 1)
+    if T.on then
+        -- FLOAT: a lag spike carried you off, that isn't a wall: back to your spot, instead of the spot coming to you
+        T.slack = math.max(T.slack * math.exp(-dt * 1.5), math.max(hitch, 0) * root.AssemblyLinearVelocity.Magnitude)
+        leash = leash + T.slack
+    end
     if err.Magnitude > leash then
         local back = err - err.Unit * leash
         Fly.home, Fly.pos = Fly.home - back, Fly.pos - back
@@ -6360,7 +6593,8 @@ function Fly.step(dt)
         -- pose's own move doesn't, so a short move time or a snap really is that
         -- quick (it's never more than two poses' distance)
         local fix = (err - (Fly.pos - prev)) * 10 + (ff - poseV)
-        if fix.Magnitude > 80 then fix = fix.Unit * 80 end
+        local top = T.on and Fly.FLOAT_MAX or 80
+        if fix.Magnitude > top then fix = fix.Unit * top end
         if poseV.Magnitude > Fly.POSE_MAX then poseV = poseV.Unit * Fly.POSE_MAX end
         vel = fix + poseV
     end
@@ -6391,7 +6625,9 @@ function Fly.step(dt)
     Fly.rot = Fly.rot:Lerp(CFrame.lookAt(Fly.ZERO, face), 1 - math.exp(-10 * dt))
     local rot = Fly.rot
     local actual = root.AssemblyLinearVelocity
-    if Fly.lean then
+    local lean = Fly.lean
+    if T.on then lean = T.lean end
+    if lean then
         local ownRight = face:Cross(Fly.UP)
         local want = Vector3.new(math.clamp(-actual:Dot(face) * 0.012, -0.35, 0.35), 0,
                                  math.clamp(-actual:Dot(ownRight) * 0.02, -0.4, 0.4))
@@ -9786,8 +10022,8 @@ local TOUR = {
     },
     {
         tab = "💨 FALL", title = "4  ·  EVERYTHING ELSE",
-        body = "FLY and FALL take your singing into the air: fly around, or fall through the sky "
-            .. "with the wind rushing past. FX has the music player and visual extras. "
+        body = "FLY, FLOAT and FALL take your singing into the air: fly around, hang there swaying, "
+            .. "or fall through the sky with the wind rushing past. FX has the music player and visual extras. "
             .. "Press ` any time for a list of every keybind.",
     },
     {
@@ -16390,6 +16626,9 @@ function F.onInput(input, gameProcessed)
         -- Fly keybind
         if kn == Fly.key then Fly.toggle() end
 
+        -- Float keybind
+        if kn == Fly.float.key then Fly.floatToggle() end
+
         -- Fall keybind
         if kn == Fall.key then Fall.toggle() end
 
@@ -17032,7 +17271,7 @@ function Funk.dressTab(tb, i)
     local col = Funk.TAB_COLORS[(i - 1) % #Funk.TAB_COLORS + 1]
     Funk.done[tb] = true
     tb.FontFace = Funk.FONT
-    tb.TextSize = 13
+    tb.TextSize = 12             -- seven in a row
     tb.TextStrokeColor3 = Funk.INK
     Funk.make("UICorner", tb, { CornerRadius = UDim.new(0, 3) })
     Funk.make("UIGradient", tb, { Rotation = 90,
@@ -22843,8 +23082,9 @@ function F.buildTab_Fly(pages)
     end)
     Fly.refreshUI = function()
         if not flyBtn.Parent then return end
-        flyBtn.Text = Fly.enabled and "FLYING — LAND" or "FLY"
-        flyBtn.BackgroundColor3 = Fly.enabled and C(60,160,220) or C(35,35,55)
+        local flying = Fly.enabled and not Fly.float.on
+        flyBtn.Text = flying and "FLYING — LAND" or (Fly.enabled and "FLOATING — FLY FROM HERE" or "FLY")
+        flyBtn.BackgroundColor3 = flying and C(60,160,220) or C(35,35,55)
     end
     Fly.refreshUI()
     y = y + 38
@@ -22871,7 +23111,7 @@ function F.buildTab_Fly(pages)
                 end
                 local spd = (Fly.root and Fly.root.Parent) and Fly.root.AssemblyLinearVelocity.Magnitude or 0
                 if Fly.snapAll and not (Air.on or Fly.tug.on) then how = how .. "  |  snap mode" end
-                status.Text = string.format("flying  |  %.0f studs/s  |  %s", spd, how)
+                status.Text = string.format("%s  |  %.0f studs/s  |  %s", Fly.float.on and "floating (FLOAT tab)" or "flying", spd, how)
                 status.TextColor3 = C(120,220,255)
             else
                 status.Text = "not flying — WASD to fly, Space up, Ctrl down"
@@ -23740,6 +23980,156 @@ function F.buildTab_Fall(pages)
     help("POSE BUDGE: each pose knocks its arrow its way, and you a little the same way (screen left, right, up or down), then you both spring back. Only you see the wind, the arrows and the shake; everyone sees your body fall, lean, sway and budge. The faster you fall, the stronger it all gets.", 52)
 
     F.buildFallSync(pg, y)
+end
+
+-- ============================================================
+-- ── FLOAT TAB ──
+-- ============================================================
+function F.buildTab_Float(pages)
+    local pg = pages["🎈 FLOAT"]
+    if not pg then return end
+    local C = Color3.fromRGB
+    local T = Fly.float
+    local y = 8
+
+    local function head(text, size, col)
+        local l = F.makeLabel(pg, text, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,20), col, Enum.TextXAlignment.Left, size)
+        l.Font = Enum.Font.GothamBold
+    end
+    local function help(text, h)
+        local l = F.makeLabel(pg, text, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,h), C(130,130,150), Enum.TextXAlignment.Left, 9)
+        l.TextWrapped = true
+        l.TextYAlignment = Enum.TextYAlignment.Top
+        y = y + h + 4
+        return l
+    end
+
+    head("FLOAT", 13, C(170,150,255))
+    y = y + 22
+    help("You rise to your spot and hang there, swaying, while you sing. Everyone sees it.", 14)
+
+    local floatBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,250,0,32), C(35,35,55), nil, 11)
+    floatBtn.MouseButton1Click:Connect(function() Fly.floatToggle() end)
+    F.makeLabel(pg, "KEY", UDim2.new(0,266,0,y), UDim2.new(0,30,0,32), C(160,160,160), Enum.TextXAlignment.Left, 10)
+    local keyBtn = F.makeBtn(pg, T.key, UDim2.new(0,298,0,y), UDim2.new(0,98,0,32), C(25,35,48), nil, 10)
+    keyBtn.MouseButton1Click:Connect(function()
+        keyBtn.Text = "..."
+        keyBtn.BackgroundColor3 = C(0,200,255)
+        local conn
+        conn = F.own(UserInputService.InputBegan:Connect(function(inp)
+            if inp.KeyCode and inp.KeyCode.Name ~= "Unknown" and not inp.KeyCode.Name:match("Mouse") then
+                T.key = inp.KeyCode.Name
+                keyBtn.Text = T.key
+                keyBtn.BackgroundColor3 = C(25,35,48)
+                if Keys.refresh then Keys.refresh() end
+                conn:Disconnect()
+            end
+        end))
+    end)
+    T.refreshUI = function()
+        if not floatBtn.Parent then return end
+        floatBtn.Text = T.on and "FLOATING — LAND" or "START FLOAT"
+        floatBtn.BackgroundColor3 = T.on and C(130,100,240) or C(35,35,55)
+    end
+    T.refreshUI()
+    y = y + 38
+
+    local status = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,30), C(160,160,180), Enum.TextXAlignment.Left, 9)
+    status.TextWrapped = true
+    status.TextYAlignment = Enum.TextYAlignment.Top
+    task.spawn(function()
+        while F.alive do
+            task.wait(0.1)
+            if not status.Parent then break end
+            local text, on = Fly.floatStatus()
+            status.Text = text
+            status.TextColor3 = on and C(170,150,255) or C(130,130,150)
+        end
+    end)
+    y = y + 34
+
+    -- how long it really takes, when the sliders ask for more than the speed limit
+    local upLbl, swayLbl
+    local function paintReal()
+        local up, sw = Fly.floatSpan(T.height), Fly.floatSwaySpan()
+        upLbl.Text = (up > T.rise + 0.05)
+            and string.format("That's far for so few seconds: at %d studs/s at most, the way up takes %.1f s.", Fly.FLOAT_UP, up)
+            or "Your spot is this far over where you start. 0 studs: you float where you are. Under a roof you stop below it."
+        swayLbl.Text = (sw > T.sway + 0.05)
+            and string.format("That's a big sway for so few seconds: at %d studs/s at most, one takes %.1f s.", Fly.FLOAT_SWAY, sw)
+            or "HOW FAR is to each side of your spot. One sway is once around the whole infinity sign, or once up and down."
+    end
+    local function slider(key, label, minV, maxV, fmt, moved)
+        F.makeLabel(pg, label, UDim2.new(0,8,0,y), UDim2.new(0,270,0,18), C(160,160,160), Enum.TextXAlignment.Left, 10)
+        local vlbl = F.makeLabel(pg, string.format(fmt, T[key]), UDim2.new(0,286,0,y), UDim2.new(0,110,0,18),
+            C(255,80,180), Enum.TextXAlignment.Right, 10)
+        F.regText(vlbl)
+        F.makeSlider(pg, UDim2.new(0,8,0,y+20), UDim2.new(1,-16,0,12), minV, maxV, T[key], function(val)
+            T[key] = val
+            vlbl.Text = string.format(fmt, val)
+            paintReal()
+            if moved then Fly.floatGoTo() end      -- floating already: off to the new spot
+        end, { limit = Fly.FLOAT_LIMIT[key] })
+        y = y + 44
+    end
+
+    -- ---- kind of float ----
+    F.makeDivider(pg, y, C(170,150,255)); y = y + 6
+    head("KIND OF FLOAT", 12, C(170,150,255))
+    y = y + 24
+    local eightBtn = F.makeBtn(pg, "INFINITY SIGN", UDim2.new(0,8,0,y), UDim2.new(0,190,0,30), C(35,35,55), nil, 10)
+    local upBtn = F.makeBtn(pg, "UP AND DOWN", UDim2.new(0,206,0,y), UDim2.new(0,190,0,30), C(35,35,55), nil, 10)
+    local function pick(kind)
+        T.kind = kind
+        eightBtn.BackgroundColor3 = (kind ~= "UPDOWN") and C(130,100,240) or C(35,35,55)
+        upBtn.BackgroundColor3 = (kind == "UPDOWN") and C(130,100,240) or C(35,35,55)
+    end
+    pick(T.kind)
+    eightBtn.MouseButton1Click:Connect(function() pick("INFINITY"); paintReal(); Fly.floatGoTo() end)
+    upBtn.MouseButton1Click:Connect(function() pick("UPDOWN"); paintReal(); Fly.floatGoTo() end)
+    y = y + 34
+    help("INFINITY SIGN: you drift along a sideways 8, left and right of your spot. UP AND DOWN: you rise and sink, slow at both ends.", 28)
+
+    -- ---- going up ----
+    F.makeDivider(pg, y, C(120,220,255)); y = y + 6
+    head("GOING UP", 12, C(120,220,255))
+    y = y + 24
+    slider("height", "HOW HIGH YOUR SPOT IS (studs)", 0, 50, "%.1f", true)
+    slider("rise", "SECONDS TO FLOAT UP TO IT", 0.5, 10, "%.1f s")
+    upLbl = help("", 28)
+
+    -- ---- the sway ----
+    F.makeDivider(pg, y, C(255,80,180)); y = y + 6
+    head("THE SWAY", 12, C(255,80,180))
+    y = y + 24
+    slider("size", "HOW FAR YOU SWAY (studs)", 0, 6, "%.1f", true)
+    slider("sway", "SECONDS ONE SWAY TAKES", 1, 12, "%.1f s")
+    swayLbl = help("", 28)
+    paintReal()
+
+    -- ---- while you float ----
+    F.makeDivider(pg, y, C(255,210,80)); y = y + 6
+    head("WHILE YOU FLOAT", 12, C(255,210,80))
+    y = y + 24
+    local function toggle(x, key, onTxt, offTxt)
+        local b = F.makeBtn(pg, "", UDim2.new(0,x,0,y), UDim2.new(0,190,0,26), C(35,35,55), nil, 9)
+        local function paint()
+            b.Text = T[key] and onTxt or offTxt
+            b.BackgroundColor3 = T[key] and C(60,190,120) or C(35,35,55)
+        end
+        paint()
+        b.MouseButton1Click:Connect(function()
+            T[key] = not T[key]
+            paint()
+        end)
+    end
+    toggle(8, "steer", "MOVE KEYS DRIFT YOU: ON", "MOVE KEYS DRIFT YOU: OFF")
+    toggle(206, "poses", "POSES MOVE YOU: ON", "POSES MOVE YOU: OFF")
+    y = y + 30
+    toggle(8, "lean", "LEAN WITH THE SWAY: ON", "LEAN WITH THE SWAY: OFF")
+    toggle(206, "anims", "SWIM IDLE: ON", "SWIM IDLE: OFF")
+    y = y + 34
+    help("MOVE KEYS DRIFT YOU: WASD, Space and Ctrl move your spot, 10 studs/s at most. POSES MOVE YOU: your notes push you LEFT, DOWN, UP and RIGHT with the FLY tab's settings (off: you pose in place). Who you face is set in the FLY tab too. The FLY key lets you fly on from where you float.", 52)
 end
 
 function F.buildTab_FX(pages)
@@ -25530,7 +25920,7 @@ function F.buildGUI()
     tabBar.BackgroundTransparency = 1
     tabBar.BorderSizePixel = 0; tabBar.ZIndex = 2; tabBar.Parent = main
     local tabGrid = Instance.new("UIGridLayout")
-    tabGrid.CellSize = UDim2.new(1/6, -4, 0, 27)
+    tabGrid.CellSize = UDim2.new(1/7, -4, 0, 27)
     tabGrid.CellPadding = UDim2.new(0, 4, 0, 5)
     tabGrid.SortOrder = Enum.SortOrder.LayoutOrder
     tabGrid.HorizontalAlignment = Enum.HorizontalAlignment.Center
@@ -25546,7 +25936,7 @@ function F.buildGUI()
     contentArea.Parent = main
     Funk.makeSweep(contentArea)
 
-    local tabNames   = { "📋 BINDS", "👯 COPY", "💪 ARMS", "😮 FACE", "✂ CUTTER", "🎥 CAM", "✈ FLY", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
+    local tabNames   = { "📋 BINDS", "👯 COPY", "💪 ARMS", "😮 FACE", "✂ CUTTER", "🎥 CAM", "✈ FLY", "🎈 FLOAT", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
     local pages      = {}
     local tabButtons = {}
 
@@ -25592,7 +25982,7 @@ function F.buildGUI()
     for _, tab in ipairs({
         { "BINDS", F.buildTab_Binds }, { "COPY", F.buildTab_Copy }, { "ARMS", F.buildTab_Arms }, { "FACE", F.buildTab_Face },
         { "CUTTER", F.buildTab_Cutter }, { "CAM", F.buildTab_Cam }, { "FLY", F.buildTab_Fly },
-        { "FALL", F.buildTab_Fall }, { "FX", F.buildTab_FX }, { "RESULT", F.buildTab_Result },
+        { "FLOAT", F.buildTab_Float }, { "FALL", F.buildTab_Fall }, { "FX", F.buildTab_FX }, { "RESULT", F.buildTab_Result },
         { "SHOW", F.buildTab_Show }, { "SETTINGS", F.buildTab_Settings },
     }) do
         local okTab, tabErr = pcall(tab[2], pages)
