@@ -33,6 +33,16 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.22.1
+      * FLY: the same speed at any FPS. Above 240 FPS you flew up to twice
+        your speed and your view caught up with a snap quicker, so flying
+        felt slow in games that run at 60 to 80. (FALL too.)
+      * SMOOTH CAMERA: your view catches up with a snap twice as fast.
+      * FLY: far, quick poses get you all the way there. Your body couldn't
+        keep up with them, so they were cut short and you slowly drifted
+        off your spot. You slow down before a wall or another player, and
+        turning FLY off in the middle of a pose doesn't throw you any more.
+
     v7.22.0
       * NEW: SNAP MODE (FLY tab, POSES MOVE YOU). Every pose puts you at
         its spot at once instead of gliding there, and with RETURN AFTER on
@@ -620,7 +630,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.22.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.22.1"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -856,6 +866,7 @@ local Fly = {
     cur = nil, rushUntil = 0,   -- the pose offset you're at now; SNAP glides it fast until rushUntil
     snapNow = false, snapShort = nil, snapParams = nil,   -- SNAP MODE: snap this frame; how far a wall kept you short
     snapLater = false, snapLaterT = 0,                    -- SNAP MODE: a held note was let go (and when): to the others' spot once the pose has had its time
+    posing = false,                                       -- a pose moved you last frame
     camOff = nil, camBase = nil,                          -- SMOOTH CAMERA: how far your view is still behind; the game's own offset
     tracks = nil, curAnim = nil, refreshUI = nil,
     withPlr = nil, refreshWith = nil, paintCopy = nil,   -- FLY WITH: the player you picked
@@ -5892,7 +5903,7 @@ Fly.UP = Vector3.new(0, 1, 0)
 Fly.ZERO = Vector3.new(0, 0, 0)
 Fly.SNAP_TIME = 0.04   -- seconds a pose that cuts in takes to get there (SNAP WHEN A POSE CUTS IN)
 Fly.POSE_MAX = 300     -- studs/s a pose's own move can reach (your flying stays under 80)
-Fly.CAM_GLIDE = 0.07   -- SMOOTH CAMERA: how quickly your view catches up with a snap (done in about 3x this)
+Fly.CAM_GLIDE = 0.03   -- SMOOTH CAMERA: how quickly your view catches up with a snap (done in about 3x this)
 Fly.CAM_MAX = 16       -- studs your view is ever left behind
 Fly.SNAP_BOX = Vector3.new(1.6, 2.6, 0.8)   -- inside your body's colliding parts (root/torso, head) all round, so it never starts inside what you rest on
 Fly.LET_GO_GAP = 0.06  -- seconds: letting go of a held jump's notes a frame or two apart is one let-go, not two
@@ -6015,12 +6026,11 @@ function Fly.onRelease(dir)
     end
 end
 
--- SNAP MODE: puts you d further at once. The root is moved, not stopped, so
--- your flying speed carries on through it. Stops short of a wall in the way
--- so it never puts you inside anything. Returns how far you really went.
-function Fly.snapShift(root, d)
+-- How far of d your body can go before something solid (a wall, a prop,
+-- another player) is in the way.
+function Fly.roomFor(root, d)
     local len = d.Magnitude
-    if len < 1e-3 then return Fly.ZERO end
+    if len < 1e-3 then return 0 end
     local params = Fly.snapParams
     if not params then
         params = RaycastParams.new()
@@ -6040,7 +6050,15 @@ function Fly.snapShift(root, d)
         return Workspace:Blockcast(root.CFrame * CFrame.new(0, 0.5, 0), Fly.SNAP_BOX, d + d.Unit * 0.3, params)
     end)
     if ok and box then clear = math.min(clear, box.Distance - 0.3) end
-    local moved = d.Unit * math.clamp(clear, 0, len)
+    return math.clamp(clear, 0, len)
+end
+
+-- SNAP MODE: puts you d further at once. The root is moved, not stopped, so
+-- your flying speed carries on through it. Stops short of a wall in the way
+-- so it never puts you inside anything. Returns how far you really went.
+function Fly.snapShift(root, d)
+    if d.Magnitude < 1e-3 then return Fly.ZERO end
+    local moved = d.Unit * Fly.roomFor(root, d)
     if moved.Magnitude > 1e-3 then root.CFrame = root.CFrame + moved end
     return moved
 end
@@ -6134,6 +6152,7 @@ function Fly.start()
     Fly.cur = root.Position - Fly.home      -- lift off from where you stand
     Fly.rushUntil = 0
     Fly.snapNow, Fly.snapShort, Fly.snapLater, Fly.camOff = false, nil, false, nil
+    Fly.posing = false
     local look = root.CFrame.LookVector
     local flat = Vector3.new(look.X, 0, look.Z)
     Fly.rot = CFrame.lookAt(Fly.ZERO, (flat.Magnitude > 1e-3) and flat.Unit or Vector3.new(0, 0, -1))
@@ -6183,8 +6202,12 @@ function Fly.stop(reason)
             local flat = Vector3.new(look.X, 0, look.Z)
             if flat.Magnitude > 1e-3 then root.CFrame = CFrame.lookAt(root.Position, root.Position + flat) end
             root.AssemblyAngularVelocity = Fly.ZERO
+            -- stopped in the middle of a pose's move: its speed doesn't throw you
+            local v = root.AssemblyLinearVelocity
+            if Fly.posing and v.Magnitude > 40 then root.AssemblyLinearVelocity = v.Unit * 40 end
         end)
     end
+    Fly.posing = false
     Fly.root, Fly.hum, Fly.savedAuto, Fly.home, Fly.pos = nil, nil, nil, nil, nil
     Fly.partnerRoot, Fly.facing = nil, ""
     Air.spinSt.ang, Air.spinSt.rate = 0, 0
@@ -6206,7 +6229,7 @@ function Fly.step(dt)
         Fly.stop("the game removed the fly force")
         return
     end
-    dt = math.clamp(dt, 1/240, 1/15)
+    dt = math.clamp(dt, 1/2000, 1/15)     -- the real frame time: a floor of 1/240 made you up to twice as fast above 240 FPS
     local now = os.clock()
     if not hum.PlatformStand then hum.PlatformStand = true end   -- the game may switch it back
 
@@ -6307,7 +6330,12 @@ function Fly.step(dt)
     else
         local tau = (now < Fly.rushUntil) and Fly.SNAP_TIME or Fly.poseTime
         local aim = Fly.retOff - (Fly.snapShort or Fly.ZERO)     -- SNAP MODE: not on into the wall that stopped you
-        Fly.cur = prevCur + (aim - prevCur) * (1 - math.exp(-dt * 3 / math.max(tau, 0.01)))
+        local go = (aim - prevCur) * (1 - math.exp(-dt * 3 / math.max(tau, 0.01)))
+        -- never ahead of what your body can do: a far, quick pose ran off without
+        -- you, and the leash below then cut the pose short
+        local most = Fly.POSE_MAX * dt
+        if go.Magnitude > most then go = go.Unit * most end
+        Fly.cur = prevCur + go
     end
     Fly.pos = Fly.home + Fly.cur + bob
     local ff = (Fly.pos - prev) / dt
@@ -6336,6 +6364,27 @@ function Fly.step(dt)
         if poseV.Magnitude > Fly.POSE_MAX then poseV = poseV.Unit * Fly.POSE_MAX end
         vel = fix + poseV
     end
+    -- a pose's move: at its speed this frame, and stopped when it's there. The
+    -- fly force alone needs a few frames for that, so you got there late.
+    -- Something solid just ahead: slow down first, so you never go through a
+    -- thin wall or ram into anyone (the last bit goes at flying speed)
+    local posing = not busy and poseV.Magnitude > 1
+    if not busy and (posing or Fly.posing) then
+        local look = math.max(dt * 1.5, 1/120)     -- a frame and a half ahead, two physics steps at least
+        local ahead, now3 = vel * look, root.AssemblyLinearVelocity
+        local clear = true
+        if vel.Magnitude > 40 then
+            local room = Fly.roomFor(root, ahead)
+            if room < ahead.Magnitude - 0.01 then
+                clear = false
+                vel = vel.Unit * math.min(vel.Magnitude, math.max(room / look, 40))
+            end
+        end
+        if (vel - now3).Magnitude > 30 and (clear or now3.Magnitude > vel.Magnitude) then
+            root.AssemblyLinearVelocity = vel
+        end
+    end
+    Fly.posing = posing
     lv.VectorVelocity = vel
 
     -- face the way the layout says, leaning into your moves
@@ -9087,7 +9136,7 @@ function Fall.step(dt)
         Fall.stop("the game removed the fall force")
         return
     end
-    dt = math.clamp(dt, 1/240, 1/15)
+    dt = math.clamp(dt, 1/2000, 1/15)     -- the real frame time (see Fly.step)
     local now = os.clock()
     if not hum.PlatformStand then hum.PlatformStand = true end    -- the game may switch it back
     local pos = root.Position
