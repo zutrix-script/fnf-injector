@@ -33,6 +33,22 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.24.0
+      * NEW: the INTRO tab: how you come on stage before a song and leave it
+        after. Everyone sees your character do it. Three intros (key Home):
+        WALK IN (you start far apart, Boyfriend pops into view, eye
+        contact, then to your spot, quick at first and slower and slower),
+        FROM THE GROUND (you come up out of it, right on your spot) and SKY
+        DROP (you hang in the sky until you press E, fall, land in front
+        of them and go to your spot).
+      * Three outros (key End): WALK OFF, SINK and FLY UP.
+      * YOUR SPOTS: where you end up, where WALK IN starts and where SKY
+        DROP lands. Stand there, click the floor or leave it on AUTO, then
+        move it with the sliders. They're saved for each game.
+      * A camera of its own, black bars, dust, and a ! when you notice each
+        other; each can be switched off. An NPC that raps for you walks in
+        with you, and each entrance can use an animation of yours.
+
     v7.23.0
       * NEW: the FLOAT tab (key I). You rise to your spot and hang there,
         swaying. Two kinds: INFINITY SIGN drifts you along a sideways 8,
@@ -641,7 +657,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.23.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.24.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -998,6 +1014,61 @@ local Fall = {
     shakeAmp = 0, shakeBound = false, camOff = nil, camSet = nil, fedCam = false,
     mphNow = 0, gapNow = nil, note = nil,
     refreshUI = nil, refreshSync = nil,
+}
+
+-- ============================================================
+--  INTRO / OUTRO STATE (see INTRO / OUTRO)
+--  (on F, not a new local: the main chunk is near Luau's 200)
+-- ============================================================
+F.Scene = {
+    key     = "Home",      -- plays your intro
+    outKey  = "End",       -- plays your outro
+    dropKey = "E",         -- SKY DROP: you fall when you press it
+    kind    = "WALK",      -- your intro: WALK (walk in), GROUND (up out of the ground) or SKY (drop from the sky)
+    exit    = "WALK",      -- your outro: WALK (walk off), GROUND (sink) or SKY (fly up)
+
+    -- WALK IN
+    role = "OPPONENT",     -- who you play: OPPONENT walks in out of the distance, BF is who they notice
+    pop  = true,           -- Boyfriend pops into view (off: he's standing there already)
+    far  = 30,             -- studs behind your spot you start, when WALK-IN START is on AUTO
+    look = 2,              -- seconds before you notice each other
+    eyes = 1,              -- seconds of eye contact
+    walk = 2.5,            -- seconds the way to your spot takes: quick at first, then slower and slower
+
+    -- FROM THE GROUND
+    under = 1,             -- seconds you stay hidden first
+    rise  = 3,             -- seconds coming up takes (and sinking, in the outro)
+
+    -- SKY DROP
+    height = 50,           -- studs over your landing spot you hang
+    drop   = 1,            -- seconds the fall takes
+    front  = 5,            -- studs in front of them you land, when SKY LANDING is on AUTO
+    stare  = 1,            -- seconds you stay where you landed
+    settle = 1.2,          -- seconds the way from there to your spot takes
+
+    -- OUTRO
+    away  = 2,             -- seconds you stay gone
+    back  = true,          -- WALK OFF: you're back on your spot afterwards (the other two always are)
+    onWin = false,         -- WIN plays your outro after the cheer
+
+    cam   = true,          -- CUTSCENE CAMERA
+    ui    = true,          -- black bars, menus hidden
+    fx    = true,          -- dust, the ! and shaking
+    npc   = true,          -- WALK IN: the NPC that raps for you plays the other one
+    count = false,         -- 3-2-1-GO once you're in place
+    ids   = { WALK = "", GROUND = "", SKY = "" },     -- your own animations; empty = your character's own walk, climb and fall
+    show  = false,         -- SHOW MY SPOTS
+
+    -- your spots, game by game: [PlaceId] = { stage, start, land }. Each has where
+    -- your feet go (x, y, z) and the way it faces (yaw), or none of them for AUTO,
+    -- and how far it's moved from there (side, fwd, up)
+    spots = {},
+
+    -- live
+    on = false, run = nil, picked = "stage", placing = nil, placedT = -10, preview = nil,
+    binding = false, boundT = -10, dark = 0, tail = nil, ownCF = nil, ownFov = nil, bound = false,
+    gui = nil, black = nil, hint = nil, vis = {}, visT = 0, errT = -10,
+    note = nil, refreshUI = nil, refreshSpots = nil,
 }
 
 -- ============================================================
@@ -2198,6 +2269,7 @@ end
 
 function CameraSystem:_update(dt)
     if not self.enabled then return end
+    if F.Scene.holdsCam() then return end       -- an intro or outro has its own shots
     local cam = Workspace.CurrentCamera
     if not cam then return end
 
@@ -3407,7 +3479,7 @@ end
 function Ghost.dash(dir)
     -- FALL moves you itself; a dash on top would fight it (and could put
     -- you nearer the ground than it planned for)
-    if not Ghost.feDash or Ride.enabled or Fall.on then return end
+    if not Ghost.feDash or Ride.enabled or Fall.on or F.Scene.on then return end
     local char = character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -3581,6 +3653,9 @@ function Keys.rows()
     add(Fly.key, "Fly")
     add(Fly.float.key, "Float")
     add(Fall.key, "Fall")
+    add(F.Scene.key, "Play intro")
+    add(F.Scene.outKey, "Play outro")
+    add(F.Scene.dropKey, "Drop (in SKY DROP)")
     add(Copy.npc.key, "Stop NPC rap")
     add(Arms.keyName(Arms.key), "Arms (mixed animations)")
     add(Keys.overlayKey, "This list")
@@ -4027,6 +4102,7 @@ function Save.collect()
 
         fall = Fall.saveData(),
         float = Fly.floatSave(),
+        scene = F.Scene.save(),
 
         air = Air.saveData(),
         flyTug = Fly.tugSave(),
@@ -4302,6 +4378,7 @@ function Save.apply(d, silentUi)
     sec("npcRap",  function() Copy.npcLoad(d.npcRap) end)
     sec("fall",    function() Fall.loadData(d.fall) end)
     sec("float",   function() Fly.floatLoad(d.float) end)
+    sec("scene",   function() F.Scene.load(d.scene) end)
     sec("idle",    function()
         if type(d.idle) ~= "table" then return end
         Idle.id = type(d.idle.id) == "string" and d.idle.id:gsub("%D", "") or ""
@@ -5739,6 +5816,7 @@ function Ride.step(dt)
 end
 
 function Ride.lock()
+    if F.Scene.on then F.Scene.stop("ride lock took over") end
     if Fly.enabled then Fly.stop("ride lock took over") end
     if Fall.on then Fall.stop("ride lock took over") end
     local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -6341,6 +6419,7 @@ function Fly.start()
         end
         return false
     end
+    if F.Scene.on then F.Scene.stop(floating and "floating instead" or "flying instead") end
     if Ride.enabled then Ride.unlock(floating and "floating instead" or "flying instead") end
     if Fall.on then Fall.stop(floating and "floating instead" or "flying instead") end
 
@@ -9255,6 +9334,7 @@ function Fall.start()
         F.notify("No character to fall with", "warn")
         return false
     end
+    if F.Scene.on then F.Scene.stop("falling instead") end
     if Fly.enabled then Fly.stop("falling instead") end
     if Ride.enabled then Ride.unlock("falling instead") end
     if root.Anchored then
@@ -9584,6 +9664,1469 @@ function Fall.loadData(d)
     if Fall.face ~= "KEEP" and Fall.face ~= "SCREEN" and Fall.face ~= "THEM" then Fall.face = "KEEP" end
     if Fall.match ~= "HEIGHT" and Fall.match ~= "SPEED" then Fall.match = "HEIGHT" end
     if Fall.key == "" then Fall.key = "T" end
+end
+
+-- ============================================================
+--  INTRO / OUTRO (INTRO tab)
+--  How you come on stage before a song and leave it afterwards.
+--  It moves your own character along a path, part by part, so
+--  everyone sees it. Only you see the camera, the black bars, the
+--  dust and the ! over someone's head.
+--
+--  INTROS
+--    WALK IN          you and who you sing against start far apart.
+--                     The OPPONENT comes in slowly, BOYFRIEND pops
+--                     into view, a moment of eye contact, then each
+--                     goes to their spot: quick at first, slower and
+--                     slower as they get there.
+--    FROM THE GROUND  hidden under your spot, then up out of it.
+--    SKY DROP         you hang in the sky until you press the DROP
+--                     KEY, fall, land in front of them and go to
+--                     your spot.
+--  OUTROS: WALK OFF, SINK and FLY UP, the same ones backwards.
+--
+--  Three spots, used by all of them: MY SPOT (where you end up),
+--  WALK-IN START and SKY LANDING. Each is on AUTO, worked out from
+--  where you stand and who you sing against, until you set it in
+--  this game; then it's remembered for this game.
+--
+--  You go through things on the way (you have to, to come up out of
+--  the ground), and never faster than FLY and FALL would take you:
+--  40 studs/s, 200 mph down; 500 in Studio and your own games.
+-- ============================================================
+do
+local S = F.Scene
+local UP, ZERO = Vector3.new(0, 1, 0), Vector3.new(0, 0, 0)
+S.GO_MAX   = Air.MAX                     -- studs/s along the ground and up, at most
+S.WALK_MAX = S.GO_MAX * 0.95             -- the same on foot, with a bit left for steps and slopes
+S.DROP_MAX = Fall.MPH_MAX * Fall.MPH     -- studs/s down, at most
+S.REACH    = 300                         -- studs: a spot further from you than this isn't for this stage
+S.NAMES = { stage = "MY SPOT", start = "WALK-IN START", land = "SKY LANDING" }
+S.COLS  = { stage = Color3.fromRGB(80, 255, 140), start = Color3.fromRGB(0, 200, 255), land = Color3.fromRGB(255, 210, 80) }
+S.INTROS = { WALK = "WALK IN", GROUND = "FROM THE GROUND", SKY = "SKY DROP" }
+S.OUTROS = { WALK = "WALK OFF", GROUND = "SINK", SKY = "FLY UP" }
+-- typed past the sliders
+S.LIMIT = { far = { 4, 150 }, look = { 0, 30 }, eyes = { 0, 15 }, walk = { 0.3, 30 }, under = { 0, 30 }, rise = { 0.3, 30 },
+    height = { 5, 400 }, drop = { 0.2, 15 }, front = { 3, 40 }, stare = { 0, 15 }, settle = { 0.2, 15 }, away = { 0, 120 },
+    side = { -60, 60 }, fwd = { -60, 60 }, up = { -20, 60 } }
+S.FLAGS = { "pop", "back", "onWin", "cam", "ui", "fx", "npc", "count", "show" }
+
+-- ---------- easing ----------
+function S.smooth(u)
+    u = math.clamp(u, 0, 1)
+    return u * u * (3 - 2 * u)
+end
+-- off quickly, then slower and slower; the first moment ramps up so it isn't a jerk
+function S.quickRaw(u)
+    local a = 0.12
+    local m = math.min(u, a)
+    local d = (m * m / 2 - 2 * m * m * m / 3 + m * m * m * m / 4) / a
+    if u > a then d = d + ((1 - a) * (1 - a) * (1 - a) - (1 - u) * (1 - u) * (1 - u)) / 3 end
+    return d
+end
+S.QUICK = 0.88 * 0.88 / S.quickRaw(1)    -- how fast its fastest moment is, against one steady speed
+function S.quick(u) return S.quickRaw(math.clamp(u, 0, 1)) / S.quickRaw(1) end
+
+-- the seconds d studs really take: what you asked for, or longer if that's past the speed limit
+function S.span(want, d, peak, most)
+    return math.max(want, d * peak / most, 0.01)
+end
+
+-- ---------- who, and what's solid ----------
+function S.body()
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    return root, hum
+end
+
+-- who you sing against: the NPC that raps for you, else your opponent
+function S.foe()
+    local N = Copy.npc
+    if N.clone and N.root and N.root.Parent then return N.root, N.clone, true end
+    local c = currentTarget and currentTarget.Parent and currentTarget.Character
+    local r = c and c:FindFirstChild("HumanoidRootPart")
+    if r then return r, c, false end
+    return nil, nil, false
+end
+
+function S.flat(v, fallback)
+    local f = Vector3.new(v.X, 0, v.Z)
+    if f.Magnitude > 1e-3 then return f.Unit end
+    return fallback
+end
+function S.yawDir(yaw) return Vector3.new(-math.sin(yaw), 0, -math.cos(yaw)) end
+
+-- the map only: no players, no NPC copy, nothing this script draws
+function S.rayParams()
+    local now = os.clock()
+    if S.rp and now - S.rpT < 0.5 then return S.rp end
+    local p = RaycastParams.new()
+    p.FilterType = Enum.RaycastFilterType.Exclude
+    local list = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then table.insert(list, plr.Character) end
+    end
+    if Copy.npc.folder and Copy.npc.folder.Parent then table.insert(list, Copy.npc.folder) end
+    if Copy.npc.model and Copy.npc.model.Parent then table.insert(list, Copy.npc.model) end
+    for m in pairs(Ghost.live) do
+        if m.Parent then table.insert(list, m) end
+    end
+    p.FilterDescendantsInstances = list
+    pcall(function() p.RespectCanCollide = true end)
+    S.rp, S.rpT = p, now
+    return p
+end
+
+-- the floor's height around pos, looking from `over` studs above it to `under` below
+function S.floorY(pos, over, under)
+    local hit = Workspace:Raycast(pos + UP * over, UP * -(over + under), S.rayParams())
+    return hit and hit.Position.Y or nil, hit
+end
+
+-- how far back from your spot there's room to start: no wall in between, and a floor to stand on
+function S.roomBehind(feet, way, want)
+    local hit = Workspace:Raycast(feet + UP * 2.5, way * (want + 2), S.rayParams())
+    if hit then want = math.max((hit.Position - (feet + UP * 2.5)).Magnitude - 2, 0) end
+    local d = want
+    while d > 4 do
+        if S.floorY(feet + way * d, 5, 10) then return d end
+        d = d - 2
+    end
+    return math.min(want, 4)
+end
+
+-- ---------- your spots ----------
+function S.spot(name, make)
+    local id = tostring(game.PlaceId)
+    local all = S.spots[id]
+    if not all then
+        if not make then return nil end
+        all = {}
+        S.spots[id] = all
+    end
+    if not all[name] and make then all[name] = { side = 0, fwd = 0, up = 0 } end
+    return all[name]
+end
+
+function S.nudged(s, feet, dir)
+    if not s then return feet end
+    return feet + dir:Cross(UP) * s.side + dir * s.fwd + UP * s.up
+end
+
+function S.repaint()
+    if S.refreshUI then pcall(S.refreshUI) end
+    if S.refreshSpots then pcall(S.refreshSpots) end
+end
+
+-- a spot, set to exactly here: where the feet go and the way it faces
+function S.setSpot(name, feet, dir)
+    local s = S.spot(name, true)
+    local function r2(v) return math.floor(v * 100 + 0.5) / 100 end
+    s.x, s.y, s.z = r2(feet.X), r2(feet.Y), r2(feet.Z)
+    s.yaw = r2(math.atan2(-dir.X, -dir.Z) * 100) / 100
+    s.side, s.fwd, s.up = 0, 0, 0
+    S.placing, S.preview = nil, nil
+    S.visT = 0
+    S.repaint()
+end
+
+-- where your feet are on the floor right now, and the way you look
+function S.feetHere()
+    local root, hum = S.body()
+    if not root or not hum then return nil end
+    local feet = root.Position - UP * Fall.standHeight(hum, root)
+    local fy = S.floorY(root.Position, 0, 60)
+    if fy then feet = Vector3.new(feet.X, fy, feet.Z) end
+    return feet, S.flat(root.CFrame.LookVector, Vector3.new(0, 0, -1))
+end
+
+function S.setHere(name)
+    local feet, dir = S.feetHere()
+    if not feet then
+        F.notify("No character yet", "warn")
+        return false
+    end
+    S.setSpot(name, feet, dir)
+    F.notify(S.NAMES[name] .. " is where you stand now", "success")
+    return true
+end
+
+function S.setAuto(name)
+    local id = tostring(game.PlaceId)
+    local all = S.spots[id]
+    if all then
+        all[name] = nil
+        if next(all) == nil then S.spots[id] = nil end
+    end
+    S.placing, S.preview = nil, nil
+    S.visT = 0
+    S.repaint()
+end
+
+-- the MOVE IT sliders
+function S.nudge(name, axis, v)
+    local s = S.spot(name)
+    if name == "stage" and not (s and s.x) then
+        -- MY SPOT on AUTO is wherever you stand: pin it there first, or every
+        -- intro would end a bit further along than the last
+        local feet, dir = S.feetHere()
+        if not feet then return end
+        S.setSpot(name, feet, dir)
+    end
+    S.spot(name, true)[axis] = v
+    S.visT = 0
+    if S.paintSpot then pcall(S.paintSpot) end
+end
+
+-- CLICK TO PLACE: it follows the pointer until you click
+function S.startPlacing(name)
+    if S.placing == name then name = nil end        -- pressed again: never mind
+    if name and Tug.placing then Tug.startPlacing(Tug.placing) end
+    S.placing, S.preview = name, nil
+    if name then F.notify("Click where " .. S.NAMES[name] .. " goes. Right-click cancels.", "info") end
+    S.repaint()
+end
+
+-- a click that's placing a spot isn't a click on an NPC
+function S.clickTaken()
+    return S.placing ~= nil or os.clock() - S.placedT < 0.15
+end
+
+function S.aim(ray)
+    local hit = Workspace:Raycast(ray.Origin, ray.Direction.Unit * 800, S.rayParams())
+    if not hit then return nil end
+    if hit.Normal.Y >= 0.5 then return hit.Position end
+    -- a wall: the floor in front of it
+    local at = hit.Position + hit.Normal * 1.5
+    local fy = S.floorY(at, 0, 200)
+    return fy and Vector3.new(at.X, fy, at.Z) or nil
+end
+
+F.own(UserInputService.InputBegan:Connect(function(input, taken)
+    local name = S.placing
+    if not name or taken then return end
+    local kind, cam = input.UserInputType, Workspace.CurrentCamera
+    if kind == Enum.UserInputType.MouseButton2 then
+        S.startPlacing(name)
+        return
+    end
+    local ray
+    if kind == Enum.UserInputType.MouseButton1 then
+        local m = UserInputService:GetMouseLocation()
+        ray = cam:ViewportPointToRay(m.X, m.Y)
+    elseif kind == Enum.UserInputType.Touch then
+        ray = cam:ScreenPointToRay(input.Position.X, input.Position.Y)
+    else
+        return
+    end
+    local point = S.aim(ray)
+    if point then
+        S.placedT = os.clock()
+        local W = S.where()
+        S.setSpot(name, point, W and W.dir or Vector3.new(0, 0, -1))
+        F.notify(S.NAMES[name] .. " is set", "success")
+    else
+        F.notify("Nothing there to stand on", "warn")
+    end
+end))
+
+-- Where all three spots are right now. was: the outro you're gone from, if
+-- you are: AUTO is the spot you left from, not where you're hidden.
+function S.where(was)
+    local root, hum = S.body()
+    if not root or not hum then return nil end
+    local W = { stand = Fall.standHeight(hum, root) }
+    local fr, fc, npc = S.foe()
+    local here, look = S.feetHere()
+    if was then here, look = was.P.stage, was.P.endDir end
+    W.here = here
+
+    local s = S.spot("stage")
+    W.stage, W.dir = here, look
+    if s and s.x then
+        W.set = true
+        W.dir = S.yawDir(s.yaw)
+        W.stage = S.nudged(s, Vector3.new(s.x, s.y, s.z), W.dir)
+    end
+    -- you face who you sing against; alone, the way the spot faces
+    local foeAt = fr and (npc and Copy.npc.pos or fr.Position)
+    if foeAt and (foeAt - W.stage).Magnitude < S.REACH then
+        W.foe, W.foeChar, W.foeAt, W.isNpc = fr, fc, foeAt, npc
+        local to = Vector3.new(foeAt.X - W.stage.X, 0, foeAt.Z - W.stage.Z)
+        if to.Magnitude > 1 then W.dir, W.gap = to.Unit, to.Magnitude end
+    end
+
+    s = S.spot("start")
+    if s and s.x then
+        W.start = S.nudged(s, Vector3.new(s.x, s.y, s.z), S.yawDir(s.yaw))
+        W.startSet = true
+    else
+        local room = S.roomBehind(W.stage, -W.dir, S.far)
+        local at = W.stage - W.dir * room
+        W.start = S.nudged(s, Vector3.new(at.X, S.floorY(at, 5, 10) or at.Y, at.Z), W.dir)
+        W.room = room
+    end
+
+    s = S.spot("land")
+    if s and s.x then
+        W.land = S.nudged(s, Vector3.new(s.x, s.y, s.z), S.yawDir(s.yaw))
+        W.landSet = true
+    else
+        local at = W.stage
+        if W.gap and W.gap > S.front then at = at + W.dir * (W.gap - S.front) end     -- right in front of them
+        W.land = S.nudged(s, Vector3.new(at.X, S.floorY(at, 5, 10) or at.Y, at.Z), W.dir)
+    end
+    return W
+end
+
+-- ---------- the path ----------
+-- Along the ground between two spots: up and down steps and slopes on the
+-- way, and exactly on each spot at the ends. A = { a =, b =, ... } in feet.
+function S.walkable(A)
+    A.d = math.max((A.b - A.a).Magnitude, 0.01)
+    local fa, fb = S.floorY(A.a, 1.5, 10), S.floorY(A.b, 1.5, 10)
+    A.la, A.lb = fa and A.a.Y - fa, fb and A.b.Y - fb       -- how far over the floor each end is
+    A.dy, A.at = 0, nil
+    return A
+end
+
+function S.along(A, p, dt)
+    local at = A.a:Lerp(A.b, p)
+    local fast = A.at and (at - A.at).Magnitude / dt or 0
+    A.at = at
+    if p <= 0 or p >= 1 then
+        A.dy = 0
+        return at
+    end
+    local want = 0
+    if A.la and A.lb then
+        local fy = S.floorY(at, 5, 10)
+        if fy then want = fy + A.la + (A.lb - A.la) * p - at.Y end
+    end
+    want = want * math.min(1, p * 40, (1 - p) * 40)         -- flows into both ends
+    local go = (want - A.dy) * (1 - math.exp(-dt * 16))
+    local most = math.sqrt(math.max(S.GO_MAX * S.GO_MAX - fast * fast, 144)) * dt      -- together never past the limit
+    A.dy = A.dy + math.clamp(go, -most, most)
+    return at + UP * A.dy
+end
+
+-- WALK IN, for one of the two: how far along, how high, how tilted, doing what
+function S.walker(A, bf, part, u, dt)
+    local p, y, pitch, anim = 0, 0, 0, "idle"
+    local jump = math.min(1.2 / A.d, A.creep)
+    if part == "look" then
+        if bf then
+            if A.pop then y = -A.depth end                    -- nobody there yet
+        else
+            p, anim = A.creep * S.smooth(u), "go"             -- a slow walk in out of the distance
+        end
+    elseif part == "notice" then
+        p = bf and 0 or A.creep
+        if A.pop and bf then
+            -- out of nowhere: up past the ground, and down onto it
+            if u < 0.6 then
+                y = -A.depth + (A.depth + 2.2) * math.sin(u / 0.6 * math.pi / 2)
+            else
+                local k = (u - 0.6) / 0.4
+                y = 2.2 * (1 - k * k)
+            end
+            anim = "fall"
+        elseif A.pop and u > 0.35 then
+            -- startled: a little hop back
+            local k = (u - 0.35) / 0.65
+            p = p - jump * S.smooth(k)
+            y, pitch = 0.9 * math.sin(k * math.pi), math.rad(9) * math.sin(k * math.pi)
+        end
+    else
+        p = bf and 0 or (A.creep - (A.pop and jump or 0))
+        if part == "go" then
+            p, anim = p + (1 - p) * S.quick(u), "go"
+        end
+    end
+    return S.along(A, p, dt) + UP * (A.stand + y), pitch, anim
+end
+
+-- ---------- your animations (under your poses) ----------
+-- your character's own walk, run, climb, fall and idle, or the ID you pasted
+function S.loadAnims(R)
+    R.tracks, R.playing = {}, nil
+    local animr = R.hum:FindFirstChildOfClass("Animator")
+    local animate = character and character:FindFirstChild("Animate")
+    if not animr then return end
+    local function load(anim)
+        if not anim then return nil end
+        local ok, t = pcall(function() return animr:LoadAnimation(anim) end)
+        if not ok or not t then return nil end
+        t.Priority = Enum.AnimationPriority.Movement
+        t.Looped = true
+        return t
+    end
+    local function own(folderName, preferred)
+        local folder = animate and animate:FindFirstChild(folderName)
+        local a = folder and (folder:FindFirstChild(preferred) or folder:FindFirstChildOfClass("Animation"))
+        return (a and a:IsA("Animation")) and load(a) or nil
+    end
+    local T = R.tracks
+    T.idle  = own("idle", "Animation1")
+    T.walk  = own("walk", "WalkAnim") or own("run", "RunAnim")
+    T.run   = own("run", "RunAnim") or T.walk
+    T.climb = own("climb", "ClimbAnim")
+    T.fall  = own("fall", "FallAnim")
+    T.hang  = own("swimidle", "SwimIdle") or T.fall or T.idle
+    local id = tostring(S.ids[R.kind] or ""):match("%d+")
+    if id then
+        local a = Instance.new("Animation")
+        a.AnimationId = "rbxassetid://" .. id
+        local t = load(a)
+        if t then
+            if R.kind == "WALK" then T.walk, T.run, R.ownWalk = t, t, true
+            elseif R.kind == "GROUND" then T.climb = t
+            else T.hang, T.fall = t, t end
+        end
+    end
+end
+
+function S.stopAnims(R, fade)
+    for _, t in pairs(R.tracks or {}) do
+        pcall(function() if t.IsPlaying then t:Stop(fade or 0.25) end end)
+    end
+    R.playing = nil
+end
+
+-- "go" is the walk or the run, whichever fits how fast you're going,
+-- backwards when you back off
+function S.animStep(R, want)
+    local T, rate = R.tracks, 1
+    if not T then return end
+    if want == "go" then
+        local v = Vector3.new(R.vel.X, 0, R.vel.Z)
+        local speed = v.Magnitude
+        if speed < 0.5 then
+            want = "idle"
+        else
+            local was = (R.playing == "run")
+            want = (speed > (was and 9 or 12)) and "run" or "walk"
+            local full = (want == "run") and 16 or 8
+            if R.hum.RigType == Enum.HumanoidRigType.R6 then full = 14.5 end
+            if R.ownWalk then full = 12 end
+            rate = math.clamp(speed / full, 0.35, 2.4)
+            if v:Dot(R.face.LookVector) < -0.2 then rate = -rate end
+        end
+    elseif want == "climb" then
+        rate = 0.8
+    end
+    local t = T[want] or T.idle
+    if not t then return end
+    if R.playing ~= want then
+        local old = R.playing and T[R.playing]
+        if old and old ~= t then pcall(function() old:Stop(0.2) end) end
+        R.playing = want
+    end
+    if not t.IsPlaying then t:Play(0.2) end
+    if R.rate ~= rate or R.rateOf ~= t then
+        R.rate, R.rateOf = rate, t
+        t:AdjustSpeed(rate)
+    end
+end
+
+-- ---------- what only you see: dust, rocks, the ! ----------
+function S.fxPart(shape, col, mat, size, cf, see)
+    local p = Instance.new("Part")
+    p.Name = "FNFSceneFx"
+    p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.CastShadow = true, false, false, false, false
+    if shape then p.Shape = shape end
+    p.Material, p.Color = mat, col
+    p.Size, p.CFrame, p.Transparency = size, cf, see
+    p.Parent = Workspace
+    return p
+end
+
+-- what the ground there looks like
+function S.groundLook(feet)
+    local col, mat = Color3.fromRGB(150, 140, 130), Enum.Material.Slate
+    local _, hit = S.floorY(feet, 1.5, 6)
+    pcall(function()
+        if hit and hit.Instance and not hit.Instance:IsA("Terrain") then col, mat = hit.Instance.Color, hit.Instance.Material end
+    end)
+    return col, mat
+end
+
+function S.tweenOut(p, time, goal)
+    TweenService:Create(p, TweenInfo.new(time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), goal):Play()
+    task.delay(time + 0.05, function() pcall(function() p:Destroy() end) end)
+end
+
+function S.dust(feet, n, reach, size)
+    if not S.fx then return end
+    local col = S.groundLook(feet)
+    local a0 = math.random() * math.pi * 2
+    for i = 1, n do
+        local a = a0 + i / n * math.pi * 2
+        local way = Vector3.new(math.cos(a), 0, math.sin(a))
+        local p = S.fxPart(Enum.PartType.Ball, col, Enum.Material.SmoothPlastic, Vector3.new(1, 1, 1) * size * 0.5,
+            CFrame.new(feet + way * 0.8 + UP * 0.3), 0.35)
+        S.tweenOut(p, 0.5 + math.random() * 0.3, { Size = Vector3.new(1, 1, 1) * size, Transparency = 1,
+            CFrame = CFrame.new(feet + way * reach + UP * (0.6 + math.random() * 1.4)) })
+    end
+end
+
+function S.rocks(feet, n, reach)
+    if not S.fx then return end
+    local col, mat = S.groundLook(feet)
+    for i = 1, n do
+        local a = math.random() * math.pi * 2
+        local way = Vector3.new(math.cos(a), 0, math.sin(a))
+        local s = 0.35 + math.random() * 0.5
+        local p = S.fxPart(nil, col, mat, Vector3.new(s, s * 0.8, s), CFrame.new(feet + way * 1.2), 0)
+        S.tweenOut(p, 0.45 + math.random() * 0.25, { Transparency = 1,
+            CFrame = CFrame.new(feet + way * (1.5 + math.random() * reach) + UP * (1 + math.random() * 2))
+                * CFrame.Angles(math.random() * 6, math.random() * 6, 0) })
+    end
+end
+
+function S.ring(feet, size)
+    if not S.fx then return end
+    local p = S.fxPart(Enum.PartType.Cylinder, Color3.fromRGB(255, 255, 255), Enum.Material.Neon,
+        Vector3.new(0.12, 2, 2), CFrame.new(feet + UP * 0.1) * CFrame.Angles(0, 0, math.rad(90)), 0.35)
+    S.tweenOut(p, 0.45, { Size = Vector3.new(0.12, size, size), Transparency = 1 })
+end
+
+function S.shake(amt)
+    local R = S.run
+    if R and S.fx then R.shake = math.max(R.shake, amt) end
+end
+
+-- the ! over someone's head when they notice
+function S.alert(char, root)
+    if not S.fx or not root then return end
+    local head = char and char:FindFirstChild("Head") or root
+    local bb = F.own(Instance.new("BillboardGui"))
+    bb.Name = "FNFSceneAlert"
+    bb.Size = UDim2.new(0, 90, 0, 110)
+    bb.StudsOffsetWorldSpace = Vector3.new(0, 3, 0)
+    bb.AlwaysOnTop, bb.LightInfluence = true, 0
+    bb.Adornee = head
+    local l = Instance.new("TextLabel")
+    l.AnchorPoint, l.Position = Vector2.new(0.5, 1), UDim2.new(0.5, 0, 1, 0)
+    l.Size, l.BackgroundTransparency = UDim2.new(1, 0, 1, 0), 1
+    l.Font, l.Text = Enum.Font.GothamBlack, "!"
+    l.TextSize = 20
+    l.TextColor3 = Color3.fromRGB(255, 220, 60)
+    l.TextStrokeTransparency, l.TextStrokeColor3 = 0, Color3.new(0, 0, 0)
+    l.Parent = bb
+    bb.Parent = PlayerGui
+    TweenService:Create(l, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { TextSize = 84 }):Play()
+    task.delay(0.75, function()
+        if l.Parent then
+            TweenService:Create(l, TweenInfo.new(0.25), { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
+        end
+    end)
+    task.delay(1.05, function() pcall(function() bb:Destroy() end) end)
+end
+
+-- ---------- working out a run ----------
+function S.plan(what, kind, was)
+    local root = S.body()
+    local W = S.where(was)
+    if not W then return nil, "No character yet" end
+    local P = W
+    P.from, P.endDir = W.here, W.dir
+    if what == "OUTRO" then
+        if P.foeAt then P.dir = S.flat(P.foeAt - P.from, P.dir) end
+        if P.set and (P.stage - P.from).Magnitude > S.REACH then P.stage = P.from end     -- that spot is for another stage
+    elseif (P.stage - root.Position).Magnitude > S.REACH then
+        return nil, string.format("MY SPOT is %.0f studs away. Set it again, or press AUTO in the INTRO tab", (P.stage - root.Position).Magnitude)
+    end
+
+    if kind == "WALK" and what == "OUTRO" and not P.startSet then
+        -- off the way you'd have come, from where you stand
+        local way = -P.dir
+        local at = P.from + way * S.roomBehind(P.from, way, S.far)
+        P.start = S.nudged(S.spot("start"), Vector3.new(at.X, S.floorY(at, 5, 10) or at.Y, at.Z), P.dir)
+    end
+    if kind == "WALK" and (P.start - P.stage).Magnitude > S.REACH then
+        return nil, "WALK-IN START is too far from your spot. Set it again, or press AUTO in the INTRO tab"
+    end
+
+    -- under the ground: as deep as you're tall, and never near the void
+    local tall = 6
+    pcall(function() tall = character:GetExtentsSize().Y end)
+    P.depth = math.clamp(tall, 4, 40) + 1
+    local deepest = ((what == "OUTRO") and P.from or P.stage).Y - Workspace.FallenPartsDestroyHeight - 10
+    if P.depth > deepest then P.depth = math.max(deepest, 0) end
+
+    if kind == "SKY" then
+        if what == "INTRO" and (P.land - P.stage).Magnitude > S.REACH then
+            return nil, "SKY LANDING is too far from your spot. Set it again, or press AUTO in the INTRO tab"
+        end
+        local at = ((what == "INTRO") and P.land or P.from) + UP * P.stand
+        local hit = Workspace:Raycast(at, UP * (S.height + 4), S.rayParams())
+        P.height = S.height
+        if hit then P.height = math.min(P.height, (hit.Position - at).Magnitude - 4) end
+        if P.height < 4 then return nil, "There's a roof right over that spot: no sky to come from" end
+        if P.height < S.height - 1 then P.note = string.format("only %.0f studs up: there's a roof", P.height) end
+    elseif kind == "WALK" and what == "INTRO" and P.room and P.room < S.far - 2 then
+        P.note = string.format("only %.0f studs of room behind your spot", P.room)
+    end
+    return P
+end
+
+-- The run, part by part. Each part: dur seconds (or until GO when goes is set),
+-- at(u, t, dt) = where your root is, the way you face, pitch, roll, animation;
+-- shot(u, t) = camera at, looking at, field of view, which shot (a new one cuts);
+-- dark = behind the black; out = where you're put if it's stopped there.
+function S.build(R)
+    local P = R.P
+    local dir, stand = P.dir, P.stand
+    local function root(feet, y) return feet + UP * (stand + (y or 0)) end
+    local function add(p) R.segs[#R.segs + 1] = p return p end
+    local eye = UP * 1.5                                    -- from your root's middle to your eyes
+    local X = dir:Cross(UP) * R.camSide
+
+    local function foeAt() return P.foe and P.foe.Parent and P.foe.Position or nil end
+    -- the two of you from the side (alone: just you)
+    local function pair(me)
+        local f = foeAt()
+        local other = (f and (f - me).Magnitude < 80) and f or me + dir * 4
+        local mid = me:Lerp(other, 0.5)
+        return mid + X * (11 + (other - me).Magnitude * 0.45) + UP * 3, mid + UP * 1, 58
+    end
+    local function face(at, way, u)
+        return at + eye + way * (5.2 - 0.8 * u) + way:Cross(UP) * 1.3 * R.camSide + UP * 0.2, at + eye, 42 - 4 * u
+    end
+    -- behind the black: over there in a straight line, as fast as you may go
+    local function travel(id, say, to)
+        local a
+        add({ id = id, say = say, dark = true, out = to, dur = 0,
+            first = function(seg) a = R.pos; seg.dur = (to - a).Magnitude / S.GO_MAX end,
+            at = function(u) return a:Lerp(to, u), dir, 0, 0, "idle" end })
+    end
+    local function blackout()
+        if R.cam then
+            local a = R.pos
+            add({ id = "black", say = "getting into place", dark = true, dur = 0.3 * (1 - S.dark),
+                at = function() return a, R.look, 0, 0, "idle" end })
+        end
+    end
+
+    local stageAt = root(P.stage)
+    if R.what == "INTRO" then
+        R.final = stageAt
+        blackout()
+        if R.kind == "WALK" then
+            local bf = (S.role == "BF")
+            local A = S.walkable({ a = P.start, b = P.stage, stand = stand, depth = P.depth, pop = S.pop })
+            A.creep = bf and 0 or math.min(0.3, 4 * S.look / A.d)
+            R.me = A
+            -- the NPC plays the other one, on your screen
+            local N, B = Copy.npc, nil
+            if P.isNpc and S.npc then
+                local fy = S.floorY(N.pos, 0, 12)
+                local st = fy and N.pos.Y - fy or 3
+                local feet = N.pos - UP * st
+                local tall = 6
+                pcall(function() tall = N.clone:GetExtentsSize().Y end)
+                local room = S.roomBehind(feet, dir, S.far)
+                local at = feet + dir * room
+                B = S.walkable({ a = Vector3.new(at.X, S.floorY(at, 5, 10) or at.Y, at.Z), b = feet, stand = st, depth = tall + 1, pop = S.pop })
+                B.creep = bf and math.min(0.3, 4 * S.look / B.d) or 0
+                S.npcBegin(R, B)
+            end
+            local function part(id, say, dur, shot, first)
+                add({ id = id, say = say, dur = dur, shot = shot, first = first,
+                    out = (bf and S.pop and (id == "look" or id == "notice")) and root(P.start) or nil,
+                    at = function(u, _, dt)
+                        if B then S.npcStep(R, B, not bf, id, u, dt) end
+                        local pos, pitch, anim = S.walker(A, bf, id, u, dt)
+                        return pos, dir, pitch, 0, anim
+                    end })
+            end
+            local a0 = root(P.start, bf and A.pop and -P.depth or 0)
+            travel("prep", "getting into place", a0)
+            local function shoulder(u)
+                -- from their side, over their shoulder, at who's coming
+                local f = foeAt()
+                local from = bf and B and root(B.a) or (not B and f) or nil
+                local base = (from and (from - stageAt).Magnitude < 200) and from + dir * 4 or stageAt + dir * 7
+                return base + X * 2.6 + UP * 1.6, (bf and root(P.start) or R.pos) + UP * 0.5, 46 - 9 * u, "far"
+            end
+            part("look", bf and "nobody has seen you yet" or "walking in", S.look, shoulder)
+            part("notice", "they notice", S.pop and math.max(0.5, bf and 1.571 * (P.depth + 2.2) / S.GO_MAX / 0.6 or 0) or 0.25,
+                function(u)
+                    if bf then return shoulder(1) end
+                    local f = foeAt()
+                    if not f then return face(R.pos, dir, u) end
+                    local a, b, c = face(f, -dir, u)
+                    return a, b, c, "them"
+                end,
+                function()
+                    if bf and S.pop then
+                        S.dust(P.start, 8, 4, 2)
+                        S.rocks(P.start, 6, 3)
+                    end
+                    if B and B.pop and not bf then S.dust(B.a, 8, 4, 2) end
+                end)
+            part("eyes", "eye contact", S.eyes,
+                function(u)
+                    local f = foeAt()
+                    if bf and f and u < 0.5 then
+                        local a, b, c = face(f, -dir, u * 2)
+                        return a, b, c, "them"
+                    end
+                    local a, b, c = face(R.pos, dir, u)
+                    return a, b, c, "me"
+                end,
+                function()
+                    -- it's the opponent who's surprised
+                    if bf then S.alert(P.foeChar, foeAt() and P.foe) else S.alert(character, R.root) end
+                end)
+            local left = (1 - (bf and 0 or A.creep)) * A.d + (A.pop and 1.2 or 0)
+            part("go", "to your spot", S.span(S.walk, left, S.QUICK, S.WALK_MAX),
+                function(u)
+                    local k = S.smooth(u * 1.3)
+                    local ta, tb = R.pos + X * 10 + dir * 5 + UP * 2, R.pos + dir * 2 + UP * 0.8
+                    local pa, pb, pf = pair(stageAt)
+                    return ta:Lerp(pa, k), tb:Lerp(pb, k), 60 + (pf - 60) * k, "side"
+                end)
+
+        elseif R.kind == "GROUND" then
+            local low = root(P.stage, -P.depth)
+            travel("prep", "getting into place", low)
+            local function shot(k)
+                return P.stage + dir * (8.5 - 1.5 * k) + X * 4 + UP * (0.9 + 1.6 * k), P.stage + UP * (0.6 + stand * k), 52, "low"
+            end
+            local nextT = 0
+            local function rumble(t, amt)
+                S.shake(amt)
+                if t >= nextT then
+                    nextT = t + 0.16
+                    S.dust(P.stage, 3, 2.6, 1.5)
+                    S.rocks(P.stage, 1, 1.5)
+                end
+            end
+            add({ id = "under", say = "under the ground", dur = S.under, out = stageAt,
+                shot = function() return shot(0) end,
+                at = function(_, t)
+                    if t > S.under - 0.8 then rumble(t, 0.06) end      -- something's coming
+                    return low, dir, 0, 0, "climb"
+                end })
+            add({ id = "rise", say = "coming up", dur = S.span(S.rise, P.depth, 1.5, S.GO_MAX), out = stageAt,
+                first = function() nextT = 0; S.ring(P.stage, 9) end,
+                shot = function(u) return shot(S.smooth(u)) end,
+                at = function(u, t)
+                    local k = S.smooth(u)
+                    if u < 0.8 then rumble(t, 0.05 + 0.1 * (1 - u)) end
+                    -- it shakes you on the way, less and less
+                    local w = (1 - k) * 0.07
+                    local jit = Vector3.new(math.sin(t * 47), 0, math.sin(t * 39)) * w
+                    return low:Lerp(stageAt, k) + jit, dir, 0, math.sin(t * 31) * w * 0.3, (u < 0.7) and "climb" or "idle"
+                end })
+            add({ id = "settle", say = "in place", dur = 0.35, shot = function() return shot(1) end,
+                at = function() return stageAt, dir, 0, 0, "idle" end })
+
+        else
+            if (P.land - P.stage).Magnitude <= 0.5 then P.land = P.stage end       -- as good as there
+            local landAt = root(P.land)
+            local high = landAt + UP * P.height
+            travel("prep", "going up", high)
+            add({ id = "hang", say = "in the sky: press " .. S.dropKey .. " to drop", dur = math.huge, goes = true,
+                shot = function(_, t)
+                    local a = math.rad(20 + t * 9) * R.camSide
+                    local out = dir * math.cos(a) + dir:Cross(UP) * math.sin(a)
+                    return high + out * 10 + UP * 2.5, high + UP * 0.5, 55, "sky"
+                end,
+                at = function(_, t)
+                    -- hanging there: a slow bob, swaying a little
+                    local k = math.min(t, 1)
+                    return high + UP * (0.5 * math.sin(t * 1.6) * k), dir, math.rad(4) * k, math.rad(3) * math.sin(t * 1.1) * k, "hang"
+                end })
+            local top
+            add({ id = "fall", say = "falling", dur = S.span(S.drop, P.height + 0.5, 2, S.DROP_MAX),
+                first = function() top = R.pos end,
+                shot = function() return P.land + X * 7 + dir * 3.5 + UP * 1.2, R.pos + UP * 0.5, 62, "land" end,
+                at = function(u)
+                    return top:Lerp(landAt, u * u), dir, -math.rad(10) * math.min(u * 3, 1), 0, "fall"
+                end })
+            add({ id = "land", say = "landed", dur = 0.4,
+                first = function()
+                    S.shake(0.9)
+                    S.ring(P.land, 18)
+                    S.dust(P.land, 12, 7, 3)
+                    S.rocks(P.land, 8, 4)
+                end,
+                shot = function() return P.land + X * 7 + dir * 3.5 + UP * 1.2, R.pos + UP * 0.5, 62, "land" end,
+                at = function(u)
+                    local k = math.sin(math.pi * math.min(u * 1.2, 1))      -- down into your knees, and up
+                    return landAt - UP * 0.45 * k, dir, -math.rad(13) * k, 0, "idle"
+                end })
+            local A = S.walkable({ a = P.land, b = P.stage, stand = stand })
+            if A.d > 0.5 then
+                local function side(me)
+                    local a, b, c = pair(me)
+                    return a, b, c, "side"
+                end
+                add({ id = "stare", say = "face to face", dur = S.stare, shot = function() return side(landAt) end,
+                    at = function() return landAt, dir, 0, 0, "idle" end })
+                add({ id = "settle", say = "to your spot", dur = S.span(S.settle, A.d, S.QUICK, S.WALK_MAX), shot = function(u) return side(landAt:Lerp(stageAt, u)) end,
+                    at = function(u, _, dt) return root(S.along(A, S.quick(u), dt)), dir, 0, 0, "go" end })
+            end
+        end
+        return
+    end
+
+    -- ---------- OUTRO: from where you stand ----------
+    local fromAt = root(P.from)
+    R.final, R.finalDir = stageAt, P.endDir
+    add({ id = "eyes", say = "one last look", dur = P.foe and S.eyes or 0.01,
+        shot = function(u) local a, b, c = face(fromAt, dir, u) return a, b, c, "me" end,
+        at = function() return fromAt, dir, 0, 0, "idle" end })
+    local gone                                      -- where you end up
+    if R.kind == "WALK" then
+        local A = S.walkable({ a = P.from, b = P.start, stand = stand })
+        local way = S.flat(P.start - P.from, -dir)
+        gone = root(P.start)
+        local function shot(u) return fromAt + dir * 8 + X * 3 + UP * 1.6, R.pos + UP * 0.5, 54 - 10 * u, "off" end
+        add({ id = "turn", say = "turning away", dur = 0.55, turn = 7, shot = function() return shot(0) end,
+            at = function() return fromAt, way, 0, 0, "idle" end })
+        add({ id = "off", say = "walking off", dur = S.span(S.walk, A.d, 1.5, S.WALK_MAX), shot = shot,
+            at = function(u, _, dt) return root(S.along(A, S.smooth(u), dt)), way, 0, 0, "go" end })
+        if not S.back then
+            R.final, R.finalDir = gone, way
+            return
+        end
+    elseif R.kind == "GROUND" then
+        gone = root(P.from, -P.depth)
+        local nextT = 0
+        add({ id = "sink", say = "sinking", dur = S.span(S.rise, P.depth, 1.5, S.GO_MAX), out = fromAt,
+            first = function() S.ring(P.from, 9) end,
+            shot = function(u)
+                local k = 1 - S.smooth(u)
+                return P.from + dir * (8.5 - 1.5 * k) + X * 4 + UP * (0.9 + 1.6 * k), P.from + UP * (0.6 + stand * k), 52, "low"
+            end,
+            at = function(u, t)
+                S.shake(0.06)
+                if t >= nextT then
+                    nextT = t + 0.16
+                    S.dust(P.from, 3, 2.6, 1.5)
+                end
+                return fromAt:Lerp(gone, S.smooth(u)), dir, 0, 0, "idle"
+            end })
+    else
+        gone = fromAt + UP * P.height
+        local function shot() return P.from + X * 7 + dir * 3.5 + UP * 1.2, R.pos + UP * 0.5, 62, "up" end
+        add({ id = "crouch", say = "taking off", dur = 0.35, shot = shot,
+            at = function(u)
+                local k = S.smooth(u)
+                return fromAt - UP * 0.45 * k, dir, -math.rad(12) * k, 0, "idle"
+            end })
+        local low = fromAt - UP * 0.45
+        add({ id = "up", say = "flying up", dur = S.span(S.drop, P.height + 0.45, 2, S.GO_MAX), shot = shot,
+            first = function()
+                S.shake(0.5)
+                S.ring(P.from, 14)
+                S.dust(P.from, 10, 5, 2.5)
+            end,
+            at = function(u) return low:Lerp(gone, u * u), dir, math.rad(8) * math.min(u * 3, 1), 0, "hang" end })
+    end
+    add({ id = "away", say = "gone", dark = true, dur = math.max(S.away, R.cam and 0.3 or 0), goes = true, out = stageAt,
+        at = function() return gone, dir, 0, 0, "idle" end })
+    travel("home", "coming back", stageAt)
+end
+
+-- ---------- the NPC, on your screen only ----------
+function S.npcBegin(R, B)
+    local N = Copy.npc
+    R.npc = { pos = N.pos, yaw = N.yaw, clone = N.clone, tracks = {}, at = N.pos }
+    local hum = N.clone:FindFirstChildOfClass("Humanoid")
+    local r6 = hum and hum.RigType == Enum.HumanoidRigType.R6
+    local function id(folder, fallback)
+        local a = N.clone:FindFirstChild("Animate")
+        local f = a and a:FindFirstChild(folder)
+        local an = f and f:FindFirstChildOfClass("Animation")
+        return (an and an.AnimationId ~= "") and an.AnimationId or fallback
+    end
+    -- its own walk and fall, else Roblox's standard ones
+    R.npc.tracks.go   = Copy.npcTrack(id("walk", r6 and "180426354" or "507777826"), true)
+    R.npc.tracks.fall = Copy.npcTrack(id("fall", r6 and "180436148" or "507767968"), true)
+    for _, t in pairs(R.npc.tracks) do pcall(function() t.Priority = Enum.AnimationPriority.Movement end) end
+end
+
+function S.npcStep(R, B, bf, part, u, dt)
+    local N, M = Copy.npc, R.npc
+    if not M or N.clone ~= M.clone or not N.root then return end        -- you stopped it: it's the game's again
+    local pos, pitch, anim = S.walker(B, bf, part, u, dt)
+    local speed = Vector3.new(pos.X - M.at.X, 0, pos.Z - M.at.Z).Magnitude / dt
+    M.at = pos
+    N.pos = pos
+    local to = -R.P.dir
+    N.yaw = math.atan2(-to.X, -to.Z)
+    N.root.CFrame = CFrame.new(pos) * CFrame.Angles(0, N.yaw, 0) * CFrame.Angles(pitch, 0, 0)
+    if anim == "go" and speed < 0.5 then anim = "idle" end
+    for name, t in pairs(M.tracks) do
+        if name == anim then
+            if not t.IsPlaying then t:Play(0.15) end
+            if name == "go" then t:AdjustSpeed(math.clamp(speed / 10, 0.35, 2.6)) end
+        elseif t.IsPlaying then
+            t:Stop(0.15)
+        end
+    end
+end
+
+function S.npcEnd(R)
+    local N, M = Copy.npc, R.npc
+    if not M then return end
+    for _, t in pairs(M.tracks) do pcall(function() t:Stop(0.2) end) end
+    if N.clone == M.clone and N.root then
+        N.pos, N.yaw = M.pos, math.atan2(R.P.dir.X, R.P.dir.Z)
+        pcall(function() N.root.CFrame = CFrame.new(N.pos) * CFrame.Angles(0, N.yaw, 0) end)
+    end
+end
+
+-- ---------- start / stop ----------
+function S.play(what)
+    local kind = (what == "OUTRO") and S.exit or S.kind
+    local root, hum = S.body()
+    if not root or not hum or hum.Health <= 0 then
+        F.notify("No character for that yet", "warn")
+        return false
+    end
+    if hum.Sit or root.AssemblyRootPart ~= root then
+        F.notify("Stand up first", "warn")
+        return false
+    end
+    if root.Anchored then
+        F.notify("Something has your character pinned in place, so it can't be moved", "warn")
+        return false
+    end
+    local P, why = S.plan(what, kind, S.on and S.run or nil)
+    if not P then
+        F.notify(why, "warn")
+        return false
+    end
+    local hidUi = S.on and S.run.hidUi or false
+    if S.on then S.stop(nil, true) end
+    if Fly.enabled then Fly.stop("on stage instead") end
+    if Fall.on then Fall.stop("on stage instead") end
+    if Ride.enabled then Ride.unlock("on stage instead") end
+    if S.placing then S.startPlacing(S.placing) end
+
+    local att = Instance.new("Attachment")
+    att.Name = "FNFSceneAtt"
+    att.Parent = root
+    local lv = Instance.new("LinearVelocity")
+    lv.Name = "FNFScene"
+    lv.Attachment0 = att
+    lv.RelativeTo = Enum.ActuatorRelativeTo.World
+    lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+    lv.MaxForce = math.max(root.AssemblyMass, 1) * Workspace.Gravity * 40
+    lv.VectorVelocity = ZERO
+    lv.Parent = root
+
+    local look = S.flat(root.CFrame.LookVector, P.dir)
+    local R = {
+        what = what, kind = kind, P = P, segs = {}, i = 1, t = 0, u = 0, go = false,
+        root = root, hum = hum, att = att, lv = lv, auto = hum.AutoRotate,
+        pos = root.Position, vel = ZERO, look = look, face = CFrame.lookAt(ZERO, look),
+        cam = S.cam, shake = 0, solid = {}, camSide = 1, hidUi = hidUi,
+    }
+    -- the camera goes on the side with more room
+    local mid = P.stage + UP * 3
+    local X = P.dir:Cross(UP)
+    local a = Workspace:Raycast(mid, X * 18, S.rayParams())
+    if a then
+        local b = Workspace:Raycast(mid, X * -18, S.rayParams())
+        if not b or (b.Position - mid).Magnitude > (a.Position - mid).Magnitude then R.camSide = -1 end
+    end
+
+    S.on, S.run, S.note = true, R, P.note
+    hum.AutoRotate = false
+    hum.PlatformStand = true
+    S.loadAnims(R)
+    S.build(R)
+    S.buildGui()
+    if S.ui and not Cutscene.active then
+        Cutscene.enter(true)
+        R.hidUi = true
+    end
+
+    -- you go through things on the way; your body keeps turning its own
+    -- collisions back on, so they're switched off before every physics step
+    R.stepConn = F.own(RunService.Stepped:Connect(function()
+        if S.run ~= R then return end
+        for _, p in ipairs(character and character:GetDescendants() or {}) do
+            if p:IsA("BasePart") and p.CanCollide then
+                R.solid[p] = true
+                p.CanCollide = false
+            end
+        end
+    end))
+    S.bind()
+    local seg = R.segs[1]
+    if seg.first then seg.first(seg) end
+    S.repaint()
+    return true
+end
+
+function S.bind()
+    if S.bound then return end
+    S.bound = true
+    RunService:BindToRenderStep("FNFSceneUndo", Enum.RenderPriority.First.Value, S.undoCam)
+    RunService:BindToRenderStep("FNFSceneMove", Enum.RenderPriority.Camera.Value - 1, function(dt)
+        if not S.on then return end
+        local ok, err = pcall(S.step, dt)
+        if not ok then
+            F.log("intro/outro: " .. tostring(err))
+            S.stop("something went wrong")
+        end
+    end)
+    RunService:BindToRenderStep("FNFSceneCam", Enum.RenderPriority.Last.Value + 5, function(dt)
+        local ok, err = pcall(S.camStep, math.clamp(dt, 1/2000, 1/10))
+        if not ok then
+            if os.clock() - S.errT > 5 then
+                S.errT = os.clock()
+                F.log("intro/outro camera: " .. tostring(err))
+            end
+            if S.run then S.run.cam = false end      -- the run goes on, seen from your own camera
+            S.tail, S.dark = nil, 0
+            if not S.on then S.release() end
+        end
+    end)
+end
+
+-- all over, and the picture's yours again
+function S.release()
+    if S.bound then
+        S.bound = false
+        for _, n in ipairs({ "FNFSceneUndo", "FNFSceneMove", "FNFSceneCam" }) do
+            pcall(function() RunService:UnbindFromRenderStep(n) end)
+        end
+    end
+    S.undoCam()
+    S.tail, S.dark = nil, 0
+    if S.gui then pcall(function() S.gui:Destroy() end) end
+    S.gui, S.black, S.hint = nil, nil, nil
+end
+
+-- again: another run starts right away, so the picture stays
+function S.stop(reason, again)
+    if not S.on then return end
+    local R = S.run
+    local seg = R.segs[R.i]
+    S.on, S.run, S.note = false, nil, nil
+    if R.stepConn then R.stepConn:Disconnect() end
+    pcall(function() R.lv:Destroy() end)
+    pcall(function() R.att:Destroy() end)
+    S.stopAnims(R, 0.25)
+    S.npcEnd(R)
+    for p in pairs(R.solid) do
+        pcall(function() if p.Parent then p.CanCollide = true end end)
+    end
+    local root, hum = R.root, R.hum
+    if root and root.Parent then
+        pcall(function()
+            -- stopped under the ground or on the way through something: put where you can stand
+            local at = (reason and seg and seg.out) or R.pos
+            local dir = S.flat(R.face.LookVector, R.P.dir)
+            root.CFrame = CFrame.lookAt(at, at + dir)
+            root.AssemblyLinearVelocity = ZERO
+            root.AssemblyAngularVelocity = ZERO
+        end)
+    end
+    if hum and hum.Parent then
+        pcall(function()
+            hum.PlatformStand = false
+            hum.AutoRotate = R.auto
+            if hum.Health > 0 then hum:ChangeState(Enum.HumanoidStateType.Freefall) end     -- lands right there, normally
+        end)
+    end
+    if R.hidUi and not again then Cutscene.exit() end
+    if S.hint then S.hint.Visible = false end
+    if again then
+        S.repaint()
+        return
+    end
+
+    -- hand the camera back: your own glides out of the last shot, behind the black it just cuts
+    if not F.alive then
+        S.release()
+    elseif R.cam and R.cf then
+        if FNFCamera.enabled then
+            FNFCamera.currentCFrame = (S.dark < 0.5) and R.cf or nil
+            FNFCamera.camVel = ZERO
+            FNFCamera.currentFOV = R.cFov
+            FNFCamera.settled = false
+        elseif S.dark < 0.5 then
+            S.tail = { t = 0, cf = R.cf, fov = R.cFov }
+        end
+    end
+    if reason then F.notify(R.what .. " stopped: " .. reason, "info") end
+    S.repaint()
+end
+
+-- straight to the end of it
+function S.skip()
+    local R = S.run
+    if not R then return end
+    R.segs, R.i, R.t, R.go = {}, 1, 0, false
+    local a = R.pos
+    local to = R.final
+    local seg = { id = "home", say = "to your spot", dark = true, out = to, dur = math.max((to - a).Magnitude / S.GO_MAX, 0.25),
+        at = function(u) return a:Lerp(to, u), R.finalDir or R.P.dir, 0, 0, "idle" end }
+    R.segs[1] = seg
+    S.npcEnd(R)
+    R.npc = nil
+end
+
+-- a key or a button: plays it, drops you, brings you back, or skips to the end
+function S.press(what)
+    local R = S.run
+    if not S.on then return S.play(what) end
+    local seg = R.segs[R.i]
+    local id = seg and seg.id
+    if id == "away" and what == "INTRO" then
+        return S.play("INTRO")                      -- gone from stage: straight into the next entrance
+    elseif seg and seg.goes then
+        R.go = true
+    elseif id ~= "black" and id ~= "prep" and id ~= "home" then
+        S.skip()
+    end
+    return true
+end
+
+function S.dropNow()
+    local R = S.run
+    local seg = S.on and R.segs[R.i]
+    if seg and seg.id == "hang" then R.go = true end
+end
+
+function S.onKey(kn)
+    -- the key you're just setting doesn't play it as well
+    if S.binding or os.clock() - S.boundT < 0.3 then return end
+    if S.on and kn == S.dropKey then S.dropNow() end
+    if kn == S.key then S.press("INTRO")
+    elseif kn == S.outKey then S.press("OUTRO") end
+end
+
+-- ---------- every frame ----------
+function S.step(dt)
+    local R = S.run
+    local root, hum, lv = R.root, R.hum, R.lv
+    if not (root and root.Parent and hum and hum.Parent) or hum.Health <= 0 then
+        S.stop("lost your character")
+        return
+    end
+    if not (lv and lv.Parent) then
+        S.stop("the game stopped it")
+        return
+    end
+    dt = math.clamp(dt, 1/2000, 1/15)      -- a lag spike makes it wait, not jump
+    if not hum.PlatformStand then hum.PlatformStand = true end      -- the game may switch it back
+
+    R.t = R.t + dt
+    local seg = R.segs[R.i]
+    while seg and (R.t >= seg.dur or (R.go and seg.goes)) do
+        R.t = R.go and 0 or math.min(R.t - seg.dur, dt)
+        R.go = false
+        R.i = R.i + 1
+        seg = R.segs[R.i]
+        if seg and seg.first then seg.first(seg) end
+    end
+    if not seg then
+        local dir = R.finalDir or R.P.dir
+        R.pos, R.face = R.final, CFrame.lookAt(ZERO, dir)
+        local intro = (R.what == "INTRO")
+        S.stop()
+        if intro and S.count then F.playIntroTransition("COUNTDOWN") end
+        return
+    end
+    R.u = (seg.dur > 0 and seg.dur < math.huge) and math.clamp(R.t / seg.dur, 0, 1) or 0
+    R.dark = seg.dark or false
+    local pos, dir, pitch, roll, anim = seg.at(R.u, R.t, dt)
+    local vel = (pos - R.pos) / dt
+    R.pos, R.vel = pos, vel
+    R.face = R.face:Lerp(CFrame.lookAt(ZERO, dir), 1 - math.exp(-dt * (seg.turn or 14)))
+    root.CFrame = CFrame.new(pos) * R.face * CFrame.Angles(pitch, 0, roll)
+    -- the same speed for the physics in between, so others see it move smoothly
+    local most = math.max(S.GO_MAX, S.DROP_MAX)
+    if vel.Magnitude > most then vel = vel.Unit * most end
+    root.AssemblyLinearVelocity = vel
+    root.AssemblyAngularVelocity = ZERO
+    lv.VectorVelocity = vel
+    S.animStep(R, anim)
+    if S.hint then
+        local show = (seg.id == "hang")
+        if S.hint.Visible ~= show then
+            S.hint.Visible = show
+            local tap = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+            S.hint.Text = tap and "TAP HERE TO DROP" or ("PRESS " .. S.dropKey .. " TO DROP")
+        end
+    end
+end
+
+-- ---------- the camera, only yours ----------
+function S.buildGui()
+    if S.gui and S.gui.Parent then return end
+    local sg = F.own(Instance.new("ScreenGui"))
+    sg.Name = "FNFScene"
+    sg.IgnoreGuiInset = true
+    sg.ResetOnSpawn = false
+    sg.DisplayOrder = F.silZ(125)           -- over the cutscene bars
+    local black = Instance.new("Frame")
+    black.Size = UDim2.new(1, 0, 1, 0)
+    black.BackgroundColor3 = Color3.new(0, 0, 0)
+    black.BackgroundTransparency = 1 - S.dark
+    black.BorderSizePixel = 0
+    black.Parent = sg
+    local hint = Instance.new("TextButton")
+    hint.AnchorPoint = Vector2.new(0.5, 1)
+    hint.Position = UDim2.new(0.5, 0, 0.84, 0)
+    hint.Size = UDim2.new(0, 260, 0, 44)
+    hint.BackgroundTransparency = 1
+    hint.Font, hint.TextSize = Enum.Font.GothamBlack, 24
+    hint.TextColor3 = Color3.fromRGB(255, 220, 90)
+    hint.TextStrokeTransparency = 0.2
+    hint.Text = ""
+    hint.Visible = false
+    hint.Parent = sg
+    hint.MouseButton1Click:Connect(S.dropNow)
+    sg.Parent = PlayerGui
+    S.gui, S.black, S.hint = sg, black, hint
+end
+
+-- while a shot is up, the cinematic camera waits
+function S.holdsCam()
+    return S.on and S.run.cam and S.run.cPos ~= nil
+end
+
+-- first thing every frame: your own camera back where it was, so turning it still works
+function S.undoCam()
+    local cam = Workspace.CurrentCamera
+    if S.ownCF and cam then
+        pcall(function() cam.CFrame, cam.FieldOfView = S.ownCF, S.ownFov end)
+    end
+    S.ownCF, S.ownFov = nil, nil
+end
+
+-- nothing between the camera and what it looks at
+function S.sight(at, from)
+    local d = from - at
+    if d.Magnitude < 0.5 then return from end
+    local hit = Workspace:Raycast(at, d, S.rayParams())
+    if not hit then return from end
+    return at + d.Unit * math.max((hit.Position - at).Magnitude - 0.4, 0.6)
+end
+
+function S.camStep(dt)
+    local cam = Workspace.CurrentCamera
+    local R = S.run
+    local want = (S.on and R.cam and R.dark) and 1 or 0
+    if S.dark < want then S.dark = math.min(S.dark + dt / 0.25, want)
+    elseif S.dark > want then S.dark = math.max(S.dark - dt / 0.45, want) end
+    if S.black then S.black.BackgroundTransparency = 1 - S.dark end
+    if not cam then return end
+
+    if S.on and R.cam then
+        local seg = R.segs[R.i]
+        if seg and seg.shot then
+            local pos, at, fov, key = seg.shot(R.u, R.t)
+            if key ~= R.shot or not R.cPos then
+                R.shot, R.cPos, R.cAt, R.cFov = key, pos, at, fov          -- a cut
+            else
+                local k = 1 - math.exp(-dt * 7)
+                R.cPos, R.cAt, R.cFov = R.cPos:Lerp(pos, k), R.cAt:Lerp(at, 1 - math.exp(-dt * 12)), R.cFov + (fov - R.cFov) * k
+            end
+        end
+        if R.cPos then
+            local cf = CFrame.lookAt(S.sight(R.cAt, R.cPos), R.cAt)
+            R.cf = cf
+            if R.shake > 0.003 then
+                local now = os.clock()
+                cf = cf * CFrame.new(math.sin(now * 83) * R.shake, math.sin(now * 71 + 1) * R.shake, 0)
+                R.shake = R.shake * math.exp(-dt * 6)
+            end
+            S.ownCF, S.ownFov = cam.CFrame, cam.FieldOfView
+            cam.CFrame, cam.FieldOfView = cf, R.cFov
+        end
+    elseif S.tail and not FNFCamera.enabled then
+        local T = S.tail
+        T.t = T.t + dt / 0.7
+        if T.t >= 1 then
+            S.tail = nil
+        else
+            local e = S.smooth(T.t)
+            S.ownCF, S.ownFov = cam.CFrame, cam.FieldOfView
+            cam.CFrame, cam.FieldOfView = T.cf:Lerp(S.ownCF, e), T.fov + (S.ownFov - T.fov) * e
+        end
+    elseif not S.on and S.dark <= 0 then
+        S.release()
+    end
+end
+
+-- ---------- SHOW MY SPOTS: rings on the floor, only on your screen ----------
+function S.dropVis(name)
+    local v = S.vis[name]
+    S.vis[name] = nil
+    if v then pcall(function() v.holder:Destroy() end) end
+end
+
+function S.makeVis(name)
+    local v = { holder = F.own(Instance.new("Folder")) }
+    v.holder.Name = "FNFSceneSpot"
+    local function part(size, see)
+        local p = Instance.new("Part")
+        p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.CastShadow = true, false, false, false, false
+        p.Material, p.Color = Enum.Material.Neon, S.COLS[name]
+        p.Size, p.Transparency = size, see
+        p.Parent = v.holder
+        return p
+    end
+    v.disc = part(Vector3.new(0.15, 4.5, 4.5), 0.45)
+    v.disc.Shape = Enum.PartType.Cylinder
+    v.nose = part(Vector3.new(0.5, 0.2, 1.6), 0.1)
+    local bb = Instance.new("BillboardGui")
+    bb.Size = UDim2.new(0, 200, 0, 30)
+    bb.StudsOffsetWorldSpace = Vector3.new(0, 2.2, 0)
+    bb.AlwaysOnTop, bb.LightInfluence, bb.MaxDistance = true, 0, 300
+    bb.Adornee = v.disc
+    local l = Instance.new("TextLabel")
+    l.Size, l.BackgroundTransparency = UDim2.new(1, 0, 1, 0), 1
+    l.FontFace, l.TextSize = Funk.FONT, 18
+    l.TextColor3 = S.COLS[name]
+    l.TextStrokeTransparency, l.TextStrokeColor3 = 0.2, Color3.new(0, 0, 0)
+    l.Text = S.NAMES[name]
+    l.Parent = bb
+    bb.Parent = v.disc
+    v.label = l
+    v.holder.Parent = Workspace
+    S.vis[name] = v
+    return v
+end
+
+function S.draw()
+    local now = os.clock()
+    local W
+    if not S.on and (S.show or S.placing) then
+        if now < S.visT then return end
+        S.visT = now + (S.placing and 0.03 or 0.15)
+        W = S.where()
+    end
+    local cam = Workspace.CurrentCamera
+    if S.placing and cam then
+        local m = UserInputService:GetMouseLocation()
+        S.preview = S.aim(cam:ViewportPointToRay(m.X, m.Y))
+    end
+    for name in pairs(S.NAMES) do
+        local at = W and S.show and W[name] or nil
+        local placing = W and S.placing == name
+        if placing then at = S.preview or at end
+        if not at then
+            if S.vis[name] then S.dropVis(name) end
+        else
+            local v = S.vis[name]
+            if not v or not v.disc.Parent then v = S.makeVis(name) end
+            local s = S.spot(name)
+            v.disc.CFrame = CFrame.new(at + UP * 0.1) * CFrame.Angles(0, 0, math.rad(90))
+            v.nose.CFrame = CFrame.lookAt(at + UP * 0.15, at + UP * 0.15 + W.dir) * CFrame.new(0, 0, -3)
+            v.label.Text = S.NAMES[name] .. (placing and " (click)" or (s and s.x) and "" or " (AUTO)")
+        end
+    end
+end
+
+F.own(RunService.Heartbeat:Connect(function()
+    if not (S.show or S.placing or next(S.vis)) then return end
+    local ok, err = pcall(S.draw)
+    if not ok and os.clock() - S.errT > 5 then
+        S.errT = os.clock()
+        F.log("intro/outro spots: " .. tostring(err))
+    end
+end))
+
+-- ---------- the INTRO tab's lines ----------
+function S.status()
+    if S.on then
+        local R = S.run
+        local seg = R.segs[R.i]
+        local text = (R.what == "INTRO" and S.INTROS or S.OUTROS)[R.kind] .. "  |  " .. (seg and seg.say or "")
+        if S.note then text = text .. "  |  " .. S.note end
+        return text, true
+    end
+    return string.format("%s plays %s, %s plays %s. Press again to skip to the end.", S.key, S.INTROS[S.kind], S.outKey, S.OUTROS[S.exit]), false
+end
+
+function S.spotText(name)
+    local s = S.spot(name)
+    if s and s.x then
+        local root = S.body()
+        local far = root and (Vector3.new(s.x, s.y, s.z) - root.Position).Magnitude
+        return S.NAMES[name] .. ": set in this game" .. (far and string.format(", %.0f studs from you", far) or "")
+    end
+    if name == "stage" then return "MY SPOT: AUTO, right where you stand when you press play" end
+    if name == "start" then return string.format("WALK-IN START: AUTO, %.0f studs behind your spot", S.far) end
+    return string.format("SKY LANDING: AUTO, %.0f studs in front of who you sing against", S.front)
+end
+
+-- ---------- save / load ----------
+function S.save()
+    local d = { key = S.key, outKey = S.outKey, dropKey = S.dropKey, kind = S.kind, exit = S.exit, role = S.role,
+        ids = { WALK = S.ids.WALK, GROUND = S.ids.GROUND, SKY = S.ids.SKY }, spots = {} }
+    for k in pairs(S.LIMIT) do
+        if type(S[k]) == "number" then d[k] = S[k] end
+    end
+    for _, k in ipairs(S.FLAGS) do d[k] = S[k] end
+    for id, all in pairs(S.spots) do
+        local out = {}
+        for name, s in pairs(all) do
+            out[name] = { x = s.x, y = s.y, z = s.z, yaw = s.yaw, side = s.side, fwd = s.fwd, up = s.up }
+        end
+        if next(out) ~= nil then d.spots[id] = out end
+    end
+    return d
+end
+
+function S.load(d)
+    if type(d) ~= "table" then return end
+    for _, k in ipairs({ "key", "outKey", "dropKey" }) do
+        if type(d[k]) == "string" and d[k]:match("^%w+$") then S[k] = d[k] end
+    end
+    if S.INTROS[d.kind] then S.kind = d.kind end
+    if S.OUTROS[d.exit] then S.exit = d.exit end
+    if d.role == "BF" or d.role == "OPPONENT" then S.role = d.role end
+    for k, lim in pairs(S.LIMIT) do
+        if type(S[k]) == "number" then S[k] = F.sliderLoad(d[k], lim[1], lim[2], lim) or S[k] end
+    end
+    for _, k in ipairs(S.FLAGS) do
+        if type(d[k]) == "boolean" then S[k] = d[k] end
+    end
+    if type(d.ids) == "table" then
+        for k in pairs(S.INTROS) do
+            if type(d.ids[k]) == "string" then S.ids[k] = d.ids[k]:gsub("%D", "") end
+        end
+    end
+    if type(d.spots) == "table" then
+        local spots = {}
+        local function num(v) return (type(v) == "number" and v == v and math.abs(v) < 1e6) and v or nil end
+        for id, all in pairs(d.spots) do
+            if type(all) == "table" then
+                local out = {}
+                for name in pairs(S.NAMES) do
+                    local s = all[name]
+                    if type(s) == "table" then
+                        local o = {}
+                        for _, k in ipairs({ "side", "fwd", "up" }) do
+                            o[k] = F.sliderLoad(s[k], S.LIMIT[k][1], S.LIMIT[k][2], S.LIMIT[k]) or 0
+                        end
+                        local x, y, z = num(s.x), num(s.y), num(s.z)
+                        if x and y and z then o.x, o.y, o.z, o.yaw = x, y, z, num(s.yaw) or 0 end
+                        out[name] = o
+                    end
+                end
+                if next(out) ~= nil then spots[tostring(id)] = out end
+            end
+        end
+        S.spots = spots
+    end
+    S.repaint()
+end
 end
 
 -- ============================================================
@@ -10023,7 +11566,7 @@ local TOUR = {
     {
         tab = "💨 FALL", title = "4  ·  EVERYTHING ELSE",
         body = "FLY, FLOAT and FALL take your singing into the air: fly around, hang there swaying, "
-            .. "or fall through the sky with the wind rushing past. FX has the music player and visual extras. "
+            .. "or fall through the sky with the wind rushing past. INTRO walks you on stage before a song. FX has the music player. "
             .. "Press ` any time for a list of every keybind.",
     },
     {
@@ -10796,6 +12339,11 @@ function Result.win()
     end
 
     Result.showBanner("YOU WIN!", Color3.fromRGB(255, 215, 70))
+    if F.Scene.onWin then                    -- INTRO tab: OUTRO AFTER YOU WIN
+        task.delay(Result.cheerLoop and Result.cheerTime or 2.5, function()
+            if F.alive and Result.token == tok and not F.Scene.on then F.Scene.play("OUTRO") end
+        end)
+    end
     if Cam2.outroOnResult then Cam2.play("OUTRO") end
     FNFCamera:DoubleNoteZoom(0.8)
     if Chaos.enabled then Chaos.hit(1.2) end
@@ -10811,6 +12359,7 @@ function Result.lose()
     Result.clearPoses()
 
     -- anything of ours that pins your body has to let go first
+    if F.Scene.on then F.Scene.stop("lost the battle") end
     if Ride.enabled then Ride.unlock("lost the battle") end
     if Fly.enabled then Fly.stop("lost the battle") end
     if Fall.on then Fall.stop("lost the battle") end
@@ -11494,7 +13043,8 @@ end
 Cutscene.HIDE = { "FNFInjectorGui", "FNFArrowHud", "FNFHealthBar", "FNFKeybindList",
     "FNFMobileNotes", "FNFTour", "FNFWind", "FNFResult" }
 
-function Cutscene.enter()
+-- quiet: an intro or outro borrows it (always with bars, no hint on screen)
+function Cutscene.enter(quiet)
     if Cutscene.active then return end
     Cutscene.active = true
     Cutscene.saved, Cutscene.core = {}, {}
@@ -11527,7 +13077,7 @@ function Cutscene.enter()
     sg.Parent = PlayerGui
     Cutscene.gui = sg
 
-    if Cutscene.bars then
+    if Cutscene.bars or quiet == true then
         for i, anchorY in ipairs({ 0, 1 }) do
             local bar = Instance.new("Frame")
             bar.Name = "Bar" .. i
@@ -11563,6 +13113,7 @@ function Cutscene.enter()
     hint.TextSize = 12
     hint.TextXAlignment = Enum.TextXAlignment.Right
     hint.TextStrokeTransparency = 0.5
+    hint.Visible = (quiet ~= true)
     hint.Parent = sg
     task.delay(2.5, function()
         if hint.Parent then TweenService:Create(hint, TweenInfo.new(0.6), { TextTransparency = 1, TextStrokeTransparency = 1 }):Play() end
@@ -13085,7 +14636,7 @@ end
 function Tug.flat(v) return Vector3.new(v.X, 0, v.Z) end
 
 function Tug.roots()
-    if not rpModeEnabled or not currentTarget or Fly.enabled or Fall.on then return nil, nil end
+    if not rpModeEnabled or not currentTarget or Fly.enabled or Fall.on or F.Scene.on then return nil, nil end
     local me = character and character:FindFirstChild("HumanoidRootPart")
     local tc = currentTarget.Character
     local them = tc and tc:FindFirstChild("HumanoidRootPart")
@@ -13289,7 +14840,7 @@ end
 -- something carrying you, chose to move), "wait" keeps it for later
 function Tug.keepOut(me, hum, now)
     if hum.Health <= 0 or me.Anchored or hum.Sit or now < Tug.offUntil
-        or Fly.enabled or Fall.on or Ride.enabled or me.AssemblyRootPart ~= me then
+        or Fly.enabled or Fall.on or Ride.enabled or F.Scene.on or me.AssemblyRootPart ~= me then
         return "drop"
     end
     -- walking (locked legs don't count: the keys do nothing then)
@@ -13447,6 +14998,7 @@ end
 -- CLICK TO PLACE: the line follows the pointer until you click
 function Tug.startPlacing(side)
     if Tug.placing == side then side = nil end      -- pressed again: never mind
+    if side and F.Scene.placing then F.Scene.startPlacing(F.Scene.placing) end
     Tug.placing, Tug.preview = side, nil
     if side then F.notify("Click the floor where the line goes. Right-click cancels.", "info") end
     if Tug.refreshUI then Tug.refreshUI() end
@@ -14166,7 +15718,7 @@ end
 F.startProximityBlock = function()
     if proximityBlockConn then proximityBlockConn:Disconnect(); proximityBlockConn = nil end
     proximityBlockConn = F.own(RunService.Heartbeat:Connect(function()
-        if not proximityBlockEnabled or not currentTarget then return end
+        if not proximityBlockEnabled or not currentTarget or F.Scene.on then return end
         if not character or not currentTarget.Character then return end
         local myRoot = character:FindFirstChild("HumanoidRootPart")
         local oppRoot = currentTarget.Character:FindFirstChild("HumanoidRootPart")
@@ -14723,7 +16275,7 @@ end))
 
 -- clicks and taps in the world (not on a menu)
 F.own(UserInputService.InputBegan:Connect(function(input, taken)
-    if taken or not Copy.npc.on or Tug.placing then return end
+    if taken or not Copy.npc.on or Tug.placing or F.Scene.clickTaken() then return end
     if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
     local cam = Workspace.CurrentCamera
     if not cam then return end
@@ -14731,7 +16283,7 @@ F.own(UserInputService.InputBegan:Connect(function(input, taken)
     pcall(Copy.npcClick, cam:ViewportPointToRay(m.X, m.Y))
 end))
 F.own(UserInputService.TouchTap:Connect(function(points, taken)
-    if taken or not Copy.npc.on or Tug.placing or not points[1] then return end
+    if taken or not Copy.npc.on or Tug.placing or F.Scene.clickTaken() or not points[1] then return end
     local cam = Workspace.CurrentCamera
     if not cam then return end
     pcall(Copy.npcClick, cam:ScreenPointToRay(points[1].X, points[1].Y))
@@ -16632,6 +18184,9 @@ function F.onInput(input, gameProcessed)
         -- Fall keybind
         if kn == Fall.key then Fall.toggle() end
 
+        -- Intro / outro keybinds, and the one that drops you from the sky
+        F.Scene.onKey(kn)
+
         -- NPC RAP: you're done
         if kn == Copy.npc.key and Copy.npc.clone then Copy.npcStop("stopped: you pressed " .. kn) end
 
@@ -16783,6 +18338,7 @@ function F.setupCharacter(char)
     if Split.enabled then Split.refreshClones() end
     if Boss.active then Boss.exit() end
     if Ride.enabled then Ride.unlock("respawned") end
+    if F.Scene.on then F.Scene.stop("you respawned") end
     if Fly.enabled then Fly.stop("you respawned") end
     if Fall.on then Fall.stop("you respawned") end
     Result.token = Result.token + 1
@@ -19044,7 +20600,7 @@ function SpacingSystem:_busy()
     local me = self.A.root
     local hum = self.A.char and self.A.char:FindFirstChildOfClass("Humanoid")
     if not me or not me.Parent or not hum or hum.Health <= 0 or me.Anchored or hum.Sit or hum.PlatformStand
-        or Fly.enabled or Fall.on or Ride.enabled or me.AssemblyRootPart ~= me then
+        or Fly.enabled or Fall.on or Ride.enabled or F.Scene.on or me.AssemblyRootPart ~= me then
         return true
     end
     return hum.MoveDirection.Magnitude > 0.1 and hum.WalkSpeed > 0.5
@@ -23045,6 +24601,302 @@ function F.buildRideExtras(pg, y)
 end
 
 -- ============================================================
+-- ── INTRO TAB (intros, outros and your spots) ──
+-- ============================================================
+function F.buildTab_Intro(pages)
+    local pg = pages["🎬 INTRO"]
+    if not pg then return end
+    local C = Color3.fromRGB
+    local S = F.Scene
+    local OFF, ON, GREEN = C(35,35,55), C(235,90,160), C(60,190,120)
+    local y = 8
+
+    local function head(text, size, col)
+        local l = F.makeLabel(pg, text, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,20), col, Enum.TextXAlignment.Left, size)
+        l.Font = Enum.Font.GothamBold
+    end
+    local function section(text, col)
+        F.makeDivider(pg, y, col); y = y + 6
+        head(text, 12, col)
+        y = y + 24
+    end
+    local function help(text, h)
+        local l = F.makeLabel(pg, text, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,h), C(130,130,150), Enum.TextXAlignment.Left, 9)
+        l.TextWrapped = true
+        l.TextYAlignment = Enum.TextYAlignment.Top
+        y = y + h + 4
+        return l
+    end
+    -- two to a row
+    local col = 0
+    local function slider(label, minV, maxV, fmt, get, set, limit)
+        local x = (col == 0) and 8 or 206
+        F.makeLabel(pg, label, UDim2.new(0,x,0,y), UDim2.new(0,142,0,16), C(160,160,160), Enum.TextXAlignment.Left, 9)
+        local v = F.makeLabel(pg, string.format(fmt, get()), UDim2.new(0,x+142,0,y), UDim2.new(0,48,0,16),
+            C(255,80,180), Enum.TextXAlignment.Right, 9)
+        F.regText(v)
+        local sl = F.makeSlider(pg, UDim2.new(0,x,0,y+18), UDim2.new(0,190,0,12), minV, maxV, get(), function(val)
+            set(val)
+            v.Text = string.format(fmt, get())
+        end, { limit = limit })
+        if col == 1 then y = y + 40 end
+        col = 1 - col
+        return sl, v
+    end
+    local function own(key, label, minV, maxV, fmt)
+        return slider(label, minV, maxV, fmt, function() return S[key] end, function(val)
+            S[key] = val
+            S.visT = 0
+            S.repaint()
+        end, S.LIMIT[key])
+    end
+    local function endRow()
+        if col == 1 then y = y + 40; col = 0 end
+    end
+    local function keyBtn(field, x, yy, w)
+        local b = F.makeBtn(pg, S[field], UDim2.new(0,x,0,yy), UDim2.new(0,w,0,32), C(25,35,48), nil, 10)
+        b.MouseButton1Click:Connect(function()
+            if S.binding then return end
+            S.binding = true
+            b.Text = "..."
+            b.BackgroundColor3 = C(0,200,255)
+            local conn
+            conn = F.own(UserInputService.InputBegan:Connect(function(inp)
+                if inp.KeyCode and inp.KeyCode.Name ~= "Unknown" and not inp.KeyCode.Name:match("Mouse") then
+                    conn:Disconnect()
+                    S.binding, S.boundT = false, os.clock()
+                    S[field] = inp.KeyCode.Name
+                    b.Text = S[field]
+                    b.BackgroundColor3 = C(25,35,48)
+                    if Keys.refresh then Keys.refresh() end
+                    S.repaint()
+                end
+            end))
+        end)
+        return b
+    end
+    local function toggle(x, key, text, after)
+        local b = F.makeBtn(pg, "", UDim2.new(0,x,0,y), UDim2.new(0,190,0,26), OFF, nil, 9)
+        local function paint()
+            b.Text = text .. (S[key] and ": ON" or ": OFF")
+            b.BackgroundColor3 = S[key] and GREEN or OFF
+        end
+        paint()
+        b.MouseButton1Click:Connect(function()
+            S[key] = not S[key]
+            paint()
+            if after then after() end
+        end)
+        return paint
+    end
+    -- one of three
+    local function picker(list, get, set)
+        local btns = {}
+        local function paint()
+            for id, b in pairs(btns) do b.BackgroundColor3 = (get() == id) and ON or OFF end
+        end
+        for i, r in ipairs(list) do
+            local b = F.makeBtn(pg, r[2], UDim2.new(0,8+(i-1)*131,0,y), UDim2.new(0,126,0,30), OFF, nil, 10)
+            btns[r[1]] = b
+            b.MouseButton1Click:Connect(function() set(r[1]); paint(); S.repaint() end)
+        end
+        y = y + 34
+        paint()
+        return paint
+    end
+
+    head("INTRO AND OUTRO", 13, C(255,120,190))
+    y = y + 22
+    help("How you come on stage before a song, and leave it after. Everyone sees your character do it; only you see the camera, the black bars and the dust.", 28)
+
+    local playBtn = F.makeBtn(pg, "PLAY INTRO", UDim2.new(0,8,0,y), UDim2.new(0,250,0,32), OFF, nil, 11)
+    F.makeLabel(pg, "KEY", UDim2.new(0,266,0,y), UDim2.new(0,30,0,32), C(160,160,160), Enum.TextXAlignment.Left, 10)
+    keyBtn("key", 298, y, 98)
+    y = y + 36
+    local outBtn = F.makeBtn(pg, "PLAY OUTRO", UDim2.new(0,8,0,y), UDim2.new(0,250,0,32), OFF, nil, 11)
+    F.makeLabel(pg, "KEY", UDim2.new(0,266,0,y), UDim2.new(0,30,0,32), C(160,160,160), Enum.TextXAlignment.Left, 10)
+    keyBtn("outKey", 298, y, 98)
+    y = y + 38
+    playBtn.MouseButton1Click:Connect(function() S.press("INTRO") end)
+    outBtn.MouseButton1Click:Connect(function() S.press("OUTRO") end)
+
+    local status = F.makeLabel(pg, "", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,30), C(160,160,180), Enum.TextXAlignment.Left, 9)
+    status.TextWrapped = true
+    status.TextYAlignment = Enum.TextYAlignment.Top
+    y = y + 34
+
+    -- ---- which ones ----
+    section("YOUR INTRO", C(255,120,190))
+    local paintKind = picker({ { "WALK", "WALK IN" }, { "GROUND", "FROM THE GROUND" }, { "SKY", "SKY DROP" } },
+        function() return S.kind end, function(v) S.kind = v end)
+    local kindHelp = help("", 42)
+    section("YOUR OUTRO", C(150,130,255))
+    local paintExit = picker({ { "WALK", "WALK OFF" }, { "GROUND", "SINK" }, { "SKY", "FLY UP" } },
+        function() return S.exit end, function(v) S.exit = v end)
+    local exitHelp = help("", 28)
+    own("away", "SECONDS YOU STAY GONE", 0, 10, "%.1f s")
+    endRow()
+    toggle(8, "back", "BACK AFTER WALK OFF")
+    toggle(206, "onWin", "OUTRO AFTER YOU WIN")
+    y = y + 34
+
+    -- ---- the spots ----
+    section("YOUR SPOTS", C(80,255,140))
+    help("Every intro ends on MY SPOT, and FROM THE GROUND comes up right there. WALK IN starts at WALK-IN START (WALK OFF goes back to it) and SKY DROP lands on SKY LANDING. Pick one, then place it. It's saved for this game.", 42)
+    picker({ { "stage", "MY SPOT" }, { "start", "WALK-IN START" }, { "land", "SKY LANDING" } },
+        function() return S.picked end, function(v)
+            S.picked = v
+            if S.placing and S.placing ~= v then S.startPlacing(v) end
+        end)
+    local hereBtn = F.makeBtn(pg, "WHERE I AM", UDim2.new(0,8,0,y), UDim2.new(0,126,0,28), OFF, nil, 10)
+    local clickBtn = F.makeBtn(pg, "CLICK TO PLACE", UDim2.new(0,139,0,y), UDim2.new(0,126,0,28), OFF, nil, 10)
+    local autoBtn = F.makeBtn(pg, "AUTO", UDim2.new(0,270,0,y), UDim2.new(0,126,0,28), OFF, nil, 10)
+    hereBtn.MouseButton1Click:Connect(function() S.setHere(S.picked) end)
+    clickBtn.MouseButton1Click:Connect(function() S.startPlacing(S.picked) end)
+    autoBtn.MouseButton1Click:Connect(function() S.setAuto(S.picked) end)
+    y = y + 32
+    local spotLbl = help("", 14)
+    local moves = {}
+    for _, m in ipairs({ { "side", "MOVE IT LEFT / RIGHT" }, { "fwd", "MOVE IT BACK / FORWARD" }, { "up", "MOVE IT DOWN / UP" } }) do
+        local axis = m[1]
+        local sl, lbl = slider(m[2], (axis == "up") and -5 or -20, 20, "%.1f",
+            function() local s = S.spot(S.picked) return s and s[axis] or 0 end,
+            function(val) S.nudge(S.picked, axis, val) end, S.LIMIT[axis])
+        moves[axis] = { sl = sl, lbl = lbl }
+    end
+    local showY = y + 8
+    local showBtn = F.makeBtn(pg, "", UDim2.new(0,206,0,showY), UDim2.new(0,190,0,26), OFF, nil, 9)
+    showBtn.MouseButton1Click:Connect(function()
+        S.show = not S.show
+        S.visT = 0
+        S.repaint()
+    end)
+    endRow()
+    S.paintSpot = function()
+        if not spotLbl.Parent then return end
+        spotLbl.Text = S.spotText(S.picked)
+    end
+    S.refreshSpots = function()
+        if not spotLbl.Parent then return end
+        S.paintSpot()
+        local on = (S.placing ~= nil)
+        clickBtn.Text = on and "CLICK THE FLOOR" or "CLICK TO PLACE"
+        clickBtn.BackgroundColor3 = on and C(70,120,255) or OFF
+        local s = S.spot(S.picked)
+        autoBtn.BackgroundColor3 = (s and s.x) and OFF or GREEN
+        showBtn.Text = S.show and "SHOW MY SPOTS: ON" or "SHOW MY SPOTS: OFF"
+        showBtn.BackgroundColor3 = S.show and GREEN or OFF
+        for axis, m in pairs(moves) do
+            local v = s and s[axis] or 0
+            m.sl.setValue(v, false, true)
+            m.lbl.Text = string.format("%.1f", v)
+        end
+    end
+
+    -- ---- each entrance ----
+    local walkLbl, riseLbl, dropLbl
+    section("WALK IN", C(0,200,255))
+    local roleBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,190,0,26), OFF, nil, 9)
+    roleBtn.MouseButton1Click:Connect(function()
+        S.role = (S.role == "BF") and "OPPONENT" or "BF"
+        S.repaint()
+    end)
+    toggle(206, "pop", "BOYFRIEND POPS IN")
+    y = y + 32
+    own("far", "HOW FAR OFF YOU START", 10, 80, "%.0f")
+    own("look", "SECONDS BEFORE YOU NOTICE", 0, 6, "%.1f s")
+    own("eyes", "SECONDS OF EYE CONTACT", 0, 4, "%.1f s")
+    own("walk", "SECONDS TO YOUR SPOT", 0.5, 8, "%.1f s")
+    walkLbl = help("", 42)
+
+    section("FROM THE GROUND", C(190,140,90))
+    own("under", "SECONDS HIDDEN FIRST", 0, 6, "%.1f s")
+    own("rise", "SECONDS COMING UP", 0.5, 10, "%.1f s")
+    riseLbl = help("", 28)
+
+    section("SKY DROP", C(255,210,80))
+    F.makeLabel(pg, "DROP KEY: press it and you fall", UDim2.new(0,8,0,y), UDim2.new(0,280,0,32), C(160,160,160), Enum.TextXAlignment.Left, 10)
+    keyBtn("dropKey", 298, y, 98)
+    y = y + 38
+    own("height", "HOW HIGH YOU HANG", 10, 150, "%.0f")
+    own("drop", "SECONDS THE FALL TAKES", 0.3, 5, "%.1f s")
+    own("front", "LAND THIS FAR FROM THEM", 3, 20, "%.1f")
+    own("stare", "SECONDS FACE TO FACE", 0, 5, "%.1f s")
+    own("settle", "SECONDS TO YOUR SPOT", 0.3, 5, "%.1f s")
+    endRow()
+    dropLbl = help("", 42)
+
+    -- ---- camera and the rest ----
+    section("CAMERA AND EXTRAS", C(120,220,255))
+    toggle(8, "cam", "CUTSCENE CAMERA")
+    toggle(206, "ui", "BLACK BARS, NO MENUS")
+    y = y + 30
+    toggle(8, "fx", "DUST, SHAKE AND THE !")
+    toggle(206, "count", "3-2-1-GO AT THE END")
+    y = y + 30
+    toggle(8, "npc", "NPC WALKS IN TOO")
+    y = y + 34
+    help("NPC WALKS IN TOO: with NPC RAP on, the NPC plays the other one in WALK IN, on your screen. Another player does their own intro with their own script.", 28)
+
+    section("YOUR OWN ANIMATIONS", C(170,255,170))
+    for _, r in ipairs({ { "WALK", "WALK" }, { "GROUND", "CLIMB OUT" }, { "SKY", "HANG AND FALL" } }) do
+        local id = r[1]
+        F.makeLabel(pg, r[2], UDim2.new(0,8,0,y), UDim2.new(0,130,0,26), C(160,160,160), Enum.TextXAlignment.Left, 10)
+        local box = F.makeBox(pg, UDim2.new(0,142,0,y), UDim2.new(0,254,0,26), "animation ID (empty: your own)", S.ids[id])
+        box.FocusLost:Connect(function()
+            S.ids[id] = box.Text:match("%d+") or ""
+            box.Text = S.ids[id]
+        end)
+        y = y + 30
+    end
+
+    -- ---- words that change ----
+    S.refreshUI = function()
+        if not playBtn.Parent then return end
+        paintKind(); paintExit()
+        local R = S.run
+        playBtn.BackgroundColor3 = (R and R.what == "INTRO") and ON or OFF
+        outBtn.BackgroundColor3 = (R and R.what == "OUTRO") and C(130,100,240) or OFF
+        playBtn.Text = (R and R.what == "INTRO") and "PLAYING: SKIP TO THE END" or ("PLAY INTRO: " .. S.INTROS[S.kind])
+        outBtn.Text = (R and R.what == "OUTRO") and "PLAYING: SKIP TO THE END" or ("PLAY OUTRO: " .. S.OUTROS[S.exit])
+        roleBtn.Text = (S.role == "BF") and "YOU PLAY: BOYFRIEND" or "YOU PLAY: OPPONENT"
+        roleBtn.BackgroundColor3 = (S.role == "BF") and C(70,120,255) or C(170,60,200)
+        kindHelp.Text = (S.kind == "WALK") and "You start far apart. The opponent walks in slowly, Boyfriend pops into view, you make eye contact, then you go to your spot: quick at first, slower and slower as you get there."
+            or (S.kind == "GROUND") and "You're hidden under your spot. The ground shakes, and you come up out of it until you stand right on MY SPOT."
+            or ("You hang in the sky. Press " .. S.dropKey .. " and you fall, land right in front of them, stay face to face for a moment and back off to MY SPOT.")
+        exitHelp.Text = (S.exit == "WALK") and "One last look at them, then you turn around and walk away."
+            or (S.exit == "GROUND") and "One last look at them, then you sink into the ground. After that you're back on your spot."
+            or "One last look at them, then you shoot up into the sky. After that you're back on your spot."
+        -- how long it really takes, when the sliders ask for more than the speed limit
+        local w = S.span(S.walk, S.far, S.QUICK, S.WALK_MAX)
+        walkLbl.Text = ((S.role == "BF") and "You pop up out of nowhere, and they're the one who's startled. " or "You come in out of the distance, and you're startled when Boyfriend pops up. ")
+            .. ((w > S.walk + 0.05)
+            and string.format("That's far for so few seconds: at %.0f studs/s at most, the way takes about %.1f s.", S.GO_MAX, w)
+            or "The seconds to your spot are for the whole way there.")
+        local g = S.span(S.rise, 7, 1.5, S.GO_MAX)
+        riseLbl.Text = (g > S.rise + 0.05)
+            and string.format("At %.0f studs/s at most, coming up takes about %.1f s.", S.GO_MAX, g)
+            or "SINK takes the same seconds to go down. Move MY SPOT to choose exactly where you come up."
+        local f = S.span(S.drop, S.height, 2, S.DROP_MAX)
+        local u = S.span(S.drop, S.height, 2, S.GO_MAX)
+        dropLbl.Text = ((f > S.drop + 0.05) and string.format("From that high the fall takes %.1f s (%.0f mph at most). ", f, Fall.MPH_MAX) or "")
+            .. string.format("Under a roof you hang below it. FLY UP goes the same height, in %.1f s. LAND THIS FAR FROM THEM counts while SKY LANDING is on AUTO.", u)
+    end
+    S.repaint()
+
+    task.spawn(function()
+        while F.alive do
+            task.wait(0.1)
+            if not status.Parent then break end
+            local text, on = S.status()
+            status.Text = text
+            status.TextColor3 = on and C(255,160,210) or C(130,130,150)
+            S.paintSpot()
+        end
+    end)
+end
+
+-- ============================================================
 -- ── FLY TAB ──
 -- ============================================================
 function F.buildTab_Fly(pages)
@@ -25936,7 +27788,7 @@ function F.buildGUI()
     contentArea.Parent = main
     Funk.makeSweep(contentArea)
 
-    local tabNames   = { "📋 BINDS", "👯 COPY", "💪 ARMS", "😮 FACE", "✂ CUTTER", "🎥 CAM", "✈ FLY", "🎈 FLOAT", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
+    local tabNames   = { "📋 BINDS", "👯 COPY", "💪 ARMS", "😮 FACE", "✂ CUTTER", "🎥 CAM", "🎬 INTRO", "✈ FLY", "🎈 FLOAT", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
     local pages      = {}
     local tabButtons = {}
 
@@ -25981,7 +27833,7 @@ function F.buildGUI()
     -- one tab failing to build mustn't stop the tabs after it from building
     for _, tab in ipairs({
         { "BINDS", F.buildTab_Binds }, { "COPY", F.buildTab_Copy }, { "ARMS", F.buildTab_Arms }, { "FACE", F.buildTab_Face },
-        { "CUTTER", F.buildTab_Cutter }, { "CAM", F.buildTab_Cam }, { "FLY", F.buildTab_Fly },
+        { "CUTTER", F.buildTab_Cutter }, { "CAM", F.buildTab_Cam }, { "INTRO", F.buildTab_Intro }, { "FLY", F.buildTab_Fly },
         { "FLOAT", F.buildTab_Float }, { "FALL", F.buildTab_Fall }, { "FX", F.buildTab_FX }, { "RESULT", F.buildTab_Result },
         { "SHOW", F.buildTab_Show }, { "SETTINGS", F.buildTab_Settings },
     }) do
@@ -26048,6 +27900,7 @@ function F.teardown()
 
     pcall(function() if Boss.active then Boss.exit() end end)
     pcall(function() if Cutscene.active then Cutscene.exit() end end)
+    pcall(function() if F.Scene.on then F.Scene.stop() else F.Scene.release() end end)
     pcall(function() if Ride.enabled then Ride.unlock() end end)
     pcall(function() if Fly.enabled then Fly.stop() end end)
     pcall(function() if Fall.on then Fall.stop() end end)
