@@ -33,6 +33,14 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.27.0
+      * The dash fight looks fast to other players too. Before, your real
+        body dashed at 40 studs/s at most. Now FIGHT tab, WHAT OTHERS SEE,
+        PUBLIC GAME SPEED sets how fast it dashes in other people's games:
+        40 to 300 studs/s, 150 to start (500 in Studio and your own
+        games). Dashes go further and stop on a still beat, so each pose
+        shows. Above 40, a game with a speed anti-cheat may kick you.
+
     v7.26.0
       * The dash fight as other players see it. Before, they saw a stiff
         body sliding slowly about, punching the air far from your opponent
@@ -690,7 +698,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.26.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.27.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1130,7 +1138,8 @@ F.Fight = {
     cam     = true,        -- FIGHT CAMERA: both of you from the side
     camDist = 1,           -- how far away it is
     real    = true,        -- your real body fights too (that's the part everyone sees)
-    pace    = 1,           -- SPEED OTHERS SEE: how quick your real body's moves are, up to FLY's limit
+    pace    = 1,           -- SPEED OTHERS SEE: how quick your real body's poses and pauses are
+    pubSpeed = 150,        -- PUBLIC GAME SPEED: studs/s your real body dashes at in other people's games
     poseIds = { PUNCH = "", KICK = "", HURT = "", GUARD = "" },   -- animation IDs others see on you; empty: built-in
 
     -- live
@@ -17365,7 +17374,8 @@ end
 --  Everything here is drawn on your screen only: your body is
 --  moved on its root joint, like AERIAL FIGHT's show. Your real
 --  body fights its own way, close to them and as fast as FLY may
---  go (Air.MAX: 40 studs/s, 500 in Studio and your own games), with
+--  go (Air.MAX: 40 studs/s, 500 in Studio and your own games; the real
+--  body's dashes: PUBLIC GAME SPEED, see D.top), with
 --  animations everyone sees: WHAT EVERYONE ELSE SEES, further down.
 --  The opponent is an FNF character from the sprites folder, a
 --  player (moved on your screen only) or the NPC that raps.
@@ -17375,7 +17385,7 @@ local D, S = F.Fight, F.Scene
 local UP, ZERO, WHITE = Air.UP, Air.ZERO, Color3.new(1, 1, 1)
 D.BLUE, D.ORANGE, D.GREEN, D.YELLOW = Color3.fromRGB(90, 190, 255), Color3.fromRGB(255, 145, 50), Color3.fromRGB(110, 255, 130), Color3.fromRGB(255, 220, 70)
 D.LIMIT = { gap = { 8, 40 }, speed = { 0.3, 3 }, rest = { 0, 5 }, dodge = { 0, 100 }, counter = { 0, 100 },
-    shakeAmt = { 0, 100 }, camDist = { 0.4, 3 }, pace = { 0.5, 2 } }
+    shakeAmt = { 0, 100 }, camDist = { 0.4, 3 }, pace = { 0.5, 2 }, pubSpeed = { 40, 300 } }
 D.FLAGS = { "auto", "back", "swapHit", "streaks", "rings", "ghosts", "flashes", "words", "dark", "cam", "real" }
 D.QUALITY = {
     LOW  = { strands = 2, streaks = 4,  rings = 4,  ghosts = 2, sparks = 4 },
@@ -18930,20 +18940,21 @@ end
 --  WHAT EVERYONE ELSE SEES: your real body
 --  The fight above is on your screen only. Other players get two
 --  things: where your real body is, and the animations played on
---  it. Chasing the fight across the stage at FLY's limit looked
---  slow there: a stiff body sliding about. So your real body fights
---  on its own, close in: short moves at full speed, each ending on
---  a hit, a hurt or a hop that shows, next to where they really
+--  it. Chasing the fight across the stage at 40 studs/s looked slow
+--  there: a stiff body sliding about. So your real body fights on its
+--  own, close in: quick dashes at PUBLIC GAME SPEED (up to 300 studs/s;
+--  500 in your own games), each ending on a still beat with a hit, a
+--  hurt or a hop that shows, next to where they really
 --  stand, never inside them (on their screen you're solid and push
 --  them about), and on the floor unless it jumps. It stands where
 --  you are on your screen as seen from them: close when you're on
 --  them, a few steps back when you're apart, on the side you're on.
 -- ============================================================
 D.NEAR   = 3.4     -- studs from their middle to yours, at the closest
-D.SPREAD = 4       -- how much further back than that, at most: short moves are quick ones
-                   -- (where FLY may go faster, in your own games, further: a longer dash shows the speed)
-D.MOVE   = 0.12    -- seconds one move takes at least (SPEED OTHERS SEE 1x)
-D.HOLD   = 0.06    -- and a beat still after it, for the pose
+D.SPREAD = 4       -- how much further back than that, at most, at 40 studs/s: short moves are quick ones
+                   -- (faster, further, up to 10: a longer dash shows the speed)
+D.MOVE   = 0.12    -- seconds one move takes at least at 40 studs/s (SPEED OTHERS SEE 1x); faster, less
+D.HOLD   = 0.06    -- and a beat still after it, for the pose; faster, longer (up to twice): a zip, then a pose
 D.RAMP   = 0.2     -- the part of a move spent speeding up, and slowing down
 D.SLOTS  = { "PUNCH", "KICK", "HURT", "GUARD" }               -- your own animation IDs, FIGHT tab
 -- Roblox's own animations, which every game can play: the sword lunge and
@@ -18956,6 +18967,18 @@ D.BUILTIN = {
 D.GAMEANIM = { run = "run", jump = "jump", fall = "fall", hurt = "fall", stance = "idle" }
 D.LAYER = { stance = "Idle", GUARD = "Idle", run = "Movement", jump = "Action2", fall = "Action2" }      -- the rest: Action3
 D.LOOPS = { stance = true, GUARD = true, run = true, fall = true }
+
+-- how fast your real body may go: PUBLIC GAME SPEED, or 500 in Studio and your own games
+function D.top()
+    if Air.FAST then return Air.MAX end
+    return math.clamp(tonumber(D.pubSpeed) or 40, 40, 300)
+end
+
+-- how far a hit when you're already on them dashes back out first, to come in
+-- again from a new angle: none at 40 studs/s (too slow to show), 8 studs from 150
+function D.backOff()
+    return math.clamp((D.top() - 40) / 110, 0, 1) * 8
+end
 
 function D.wrap(a) return (a + math.pi) % (2 * math.pi) - math.pi end
 function D.polar(v) return v.Magnitude, math.atan2(v.X, v.Z) end
@@ -19083,6 +19106,8 @@ function D.shownPose(name)
         R.hit = { name = name, t = now }
         if not R.near and not (R.seg and R.seg.r1 <= D.NEAR + 0.6) then
             R.seg, R.holdT, R.lunge = nil, 0, true                      -- not close: in for it now
+        elseif R.near and not R.seg and not R.lunge and D.backOff() > 1.5 and now - (R.outT or -10) > 0.2 then
+            R.out, R.lunge, R.holdT = true, true, 0                     -- on them: out, and in again for it
         end
     elseif name == "HURT" then
         R.hurtT = now
@@ -19107,7 +19132,7 @@ function D.shownAnimate(vel, hop, now, away)
     elseif R.hit then
         if now - R.hit.t > 0.6 then
             R.hit = nil
-        elseif R.near and now - Sh.lastAct >= gap then
+        elseif R.near and not R.lunge and now - Sh.lastAct >= gap then
             local name = R.hit.name
             local t = D.shownTrack((name == "KICK") and "KICK" or "PUNCH")
             if not D.usable(t) then
@@ -19171,7 +19196,7 @@ function D.shownGoal()
         R.flipT = nil
     end
     local u = math.max(math.abs(rel) - D.reach(A, B), 0)
-    local w = math.clamp(Air.MAX / 10, D.SPREAD, 10)
+    local w = math.clamp(D.top() / 10, D.SPREAD, 10)
     local r = D.NEAR + w * (1 - math.exp(-u / w))
     return D.polar(D.arena.ax * (R.side * r) + D.arena.side * math.clamp(A.z - B.z, -2.5, 2.5))
 end
@@ -19245,21 +19270,27 @@ function D.carry(dt)
         seg.t = seg.t + dt
         if seg.t >= seg.dur then
             R.r, R.a = seg.r1, seg.a0 + seg.da
-            R.seg, R.holdT, seg = nil, now + D.HOLD / D.pace, nil
+            R.seg, R.holdT, seg = nil, now + (seg.out and 0.03 or D.HOLD * math.clamp(D.top() / 75, 1, 2)) / D.pace, nil
         end
     end
     if not seg and now >= R.holdT then
         local r1, a1 = D.shownGoal()
-        if R.lunge then r1, R.lunge = D.NEAR, nil end
+        local out = R.out
+        if out then                                                     -- back out, a bit round them
+            R.out, R.outT, R.zig = nil, now, -(R.zig or 1)
+            r1, a1 = D.NEAR + D.backOff(), a0 + R.zig * 0.5
+        elseif R.lunge then
+            r1, R.lunge = D.NEAR, nil
+        end
         local da = D.wrap(a1 - a0)
         local len = math.abs(r1 - r0) + math.max(r0, r1) * math.abs(da)
-        if len > 1.2 then
-            local lift = 0
+        if len > 1.2 or out then
+            local lift, top = 0, D.top()
             if D.A.h > 3 then lift = math.min(D.A.h * 0.6, 4)                  -- way up on your screen: a real jump
             elseif math.abs(da) > 1.2 then lift = 1.6                          -- round them: a hop
             elseif r1 - r0 > 2.5 then lift = math.min((r1 - r0) * 0.15, 0.6) end      -- back: a little hop
-            seg = { r0 = r0, a0 = a0, r1 = r1, da = da, t = 0, lift = lift,
-                dur = math.max(D.MOVE / D.pace, (len + lift) / (Air.MAX * 0.95 * (1 - D.RAMP))) }
+            seg = { r0 = r0, a0 = a0, r1 = r1, da = da, t = 0, lift = lift, out = out,
+                dur = math.max(math.max(D.MOVE * 40 / top, 0.05) / D.pace, (len + lift) / (top * 0.95 * (1 - D.RAMP))) }
             R.seg = seg
         end
     end
@@ -19277,7 +19308,7 @@ function D.carry(dt)
     local gy = S.floorY(Vector3.new(want.X, R.gy + 1, want.Z), 3, 8) or R.gy
     R.gy = gy
     local go = Vector3.new(want.X, gy + me.stand + hop, want.Z) - R.pos
-    local most = Air.MAX * 0.98 * dt
+    local most = D.top() * 0.98 * dt
     if go.Magnitude > most then go = go.Unit * most end
     local pos = R.pos + go
     if R.firm then
@@ -27741,11 +27772,14 @@ function F.buildTab_Fight(pages)
 
     -- ---- what everyone else sees ----
     section("WHAT OTHERS SEE", C(110,255,130))
-    help(string.format("Other players only see your real body and the animations on it. It fights right next to where your opponent really stands, never inside them: short moves at up to %.0f studs/s, each ending on a hit, a hurt or a hop.", Air.MAX), 42)
+    help("Other players only see your real body and the animations on it. It dashes in right next to where your opponent really stands, never inside them, and each dash ends on a hit, a hurt or a hop.", 28)
     toggle(8, "real", "MY REAL BODY FIGHTS")
     y = y + 32
     slider("pace", "SPEED OTHERS SEE", 0.5, 2, "%.2fx")
+    slider("pubSpeed", "PUBLIC GAME SPEED", 40, 300, "%.0f")
     endRow()
+    help(Air.FAST and "Your own game: dashes go up to 500 studs/s here. PUBLIC GAME SPEED is for other people's games, where above 40 a speed anti-cheat may kick you."
+        or "PUBLIC GAME SPEED: studs/s your dashes go here. Faster looks faster to them, but above 40, a game with a speed anti-cheat may kick you.", 28)
     F.makeLabel(pg, "POSES THEY SEE ON YOU (animation IDs)", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,16), C(160,160,160), Enum.TextXAlignment.Left, 9)
     y = y + 20
     for i, slot in ipairs(D.SLOTS) do
