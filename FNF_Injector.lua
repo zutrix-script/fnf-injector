@@ -33,6 +33,17 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.28.0
+      * NEW: CLASHES in the dash fight (FIGHT tab, HOW IT GOES, on to
+        start). Hit a note just as their hit comes in and your fists
+        meet in the middle: you both rock back, then come in again,
+        note after note. Their hit is a pose of the player you fight
+        when they really play; anyone else punches back on your
+        rhythm once you play two notes in a row. Miss one (or stop)
+        and their hit lands: you're knocked back. CLASH TIMING sets
+        how early or late your note may be. Your real body shows it
+        too: in, a punch, a step back, and in again.
+
     v7.27.0
       * The dash fight looks fast to other players too. Before, your real
         body dashed at 40 studs/s at most. Now FIGHT tab, WHAT OTHERS SEE,
@@ -698,7 +709,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.27.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.28.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1125,6 +1136,8 @@ F.Fight = {
     auto = true,           -- AUTO FIGHT: the two of you keep fighting between your notes
     back = true,           -- THEY HIT BACK: after your notes they answer with as many dashes
     swapHit = true,        -- SWAP: they hit you from behind as well
+    clash  = true,         -- CLASHES: a note just as their hit comes in, and your fists meet
+    clashWin = 0.15,       -- CLASH TIMING: seconds early or late your note may be for that
 
     gap    = 16,           -- studs apart when you face each other
     speed  = 1,            -- how fast everything goes
@@ -1148,6 +1161,7 @@ F.Fight = {
     folder = nil, fx = nil, shake = 0, darkT = -10, darkFor = 0, flashT = -10, cc = nil, q = "HIGH", slow = 0,
     camAt = nil, camBack = nil, camSide = 1, ownCF = nil, ownFov = nil, bound = false, camErr = -10,
     binding = false, boundT = -10, refreshUI = nil, refreshList = nil, rayT = -10, sh = nil,
+    cl = nil, clashes = 0, missed = 0,
 }
 
 -- ============================================================
@@ -17364,7 +17378,8 @@ end
 --  You and an opponent dash in, hit, slide or get knocked back,
 --  dodge, counter and go again, without a break. Every note you
 --  press is one fast dash of yours. AUTO FIGHT keeps it going
---  between your notes, THEY HIT BACK answers them.
+--  between your notes, THEY HIT BACK answers them, and with
+--  CLASHES a note just as their hit comes in meets it (D.clashNote).
 --
 --  Both of you live on a line across the stage: x along it, h
 --  above the floor, z to the side. Moves are short slides between
@@ -17385,8 +17400,8 @@ local D, S = F.Fight, F.Scene
 local UP, ZERO, WHITE = Air.UP, Air.ZERO, Color3.new(1, 1, 1)
 D.BLUE, D.ORANGE, D.GREEN, D.YELLOW = Color3.fromRGB(90, 190, 255), Color3.fromRGB(255, 145, 50), Color3.fromRGB(110, 255, 130), Color3.fromRGB(255, 220, 70)
 D.LIMIT = { gap = { 8, 40 }, speed = { 0.3, 3 }, rest = { 0, 5 }, dodge = { 0, 100 }, counter = { 0, 100 },
-    shakeAmt = { 0, 100 }, camDist = { 0.4, 3 }, pace = { 0.5, 2 }, pubSpeed = { 40, 300 } }
-D.FLAGS = { "auto", "back", "swapHit", "streaks", "rings", "ghosts", "flashes", "words", "dark", "cam", "real" }
+    shakeAmt = { 0, 100 }, camDist = { 0.4, 3 }, pace = { 0.5, 2 }, pubSpeed = { 40, 300 }, clashWin = { 0.05, 0.3 } }
+D.FLAGS = { "auto", "back", "swapHit", "clash", "streaks", "rings", "ghosts", "flashes", "words", "dark", "cam", "real" }
 D.QUALITY = {
     LOW  = { strands = 2, streaks = 4,  rings = 4,  ghosts = 2, sparks = 4 },
     MED  = { strands = 4, streaks = 7,  rings = 7,  ghosts = 4, sparks = 8 },
@@ -18786,7 +18801,8 @@ function D.tap(f, dir, posed)
         D.owed = math.min(D.owed + 1, 8)
         if since < 0.6 then D.tapGap = D.tapGap + (math.clamp(since, 0.07, 0.4) - D.tapGap) * 0.3 end
     end
-    if D.th.main then
+    if D.clash and D.clashNote(f) then return end                      -- CLASHES: it meets their hit, or theirs waits for yours
+    if D.th.main and not D.rallying() then
         if o.m and o.hitting and D.clock < o.hitting then f.counter = true end        -- right into their attack
         D.th.main = nil
     end
@@ -18804,6 +18820,7 @@ function D.tap(f, dir, posed)
     end
     f.q = {}
     D.run(f.slot, function() D.tapDash(f, o, dir) end)
+    if D.clash and f == D.A and D.cl.arm then D.clashArm() end         -- notes in a row: they punch back on your rhythm
 end
 
 -- called for each of your notes (F.notePress)
@@ -18815,6 +18832,225 @@ end
 function D.theirNote(id)
     if not D.on or D.foe ~= "PLAYER" then return end
     D.tap(D.B, Copy.dirOf(currentTarget, id) or D.SINGS[math.random(4)]:sub(5), true)
+end
+
+-- ---------- CLASHES: you both hit at the same moment ----------
+-- Your fists meet in the middle, you both rock back and come in again, note
+-- after note. Their hit is a pose of theirs when the player you fight really
+-- plays; anyone else punches back on your rhythm once you play two notes in a
+-- row. Your note may be CLASH TIMING early or late for their pose; a punch on
+-- your rhythm waits a beat more (a rest in the song). Not met by then (missed
+-- notes, or the end of yours): their hit lands and you're knocked back. Well
+-- before it: yours gets in first.
+D.SWAY     = 2.6       -- studs each of you rocks back after a clash, on your screen
+D.SWAYBACK = 3         -- and your real body, so the people watching see it too
+D.RUN      = 0.7       -- seconds between two notes, at most, for them to be in a row
+
+function D.posing()                                   -- the player you fight really plays
+    return D.foe == "PLAYER" and os.clock() - D.B.posedT < 2.5
+end
+
+function D.rallying()                                 -- the clash thread is what's going on
+    local cl = D.cl
+    return cl ~= nil and cl.th ~= nil and D.th.main == cl.th
+end
+
+-- your rhythm: the middle one of your last few gaps between notes
+function D.beat()
+    local g = {}
+    for i, v in ipairs(D.cl.gaps) do g[i] = v end
+    table.sort(g)
+    return math.clamp(g[math.ceil(#g / 2)] or 0.3, 0.12, 0.6)
+end
+
+-- a note of either of you, CLASHES on. true: it's taken care of here
+function D.clashNote(f)
+    local cl, now, win = D.cl, os.clock(), D.clashWin
+    local inRow = false
+    if f == D.A then                                                  -- your rhythm
+        local gap = now - cl.lastT
+        cl.lastT = now
+        inRow = gap > 0.05 and gap < D.RUN
+        if inRow then
+            table.insert(cl.gaps, gap)
+            if #cl.gaps > 6 then table.remove(cl.gaps, 1) end
+        end
+    end
+    if D.B.gone then return false end                                -- (standing about is fine: a note ends that)
+    if not D.rallying() then cl.due, cl.n = nil, 0 end
+    if cl.th and D.th.main == cl.th and cl.th.fresh then return true end      -- arrows at once: one clash
+    if f == D.A then
+        if cl.due then                                                -- their hit is on its way
+            D.clashGo((now >= cl.due - win) and "CLASH" or "BREAK", now)
+            return true
+        end
+        local B = D.B
+        if now - cl.seen <= win or (D.th.main and B.hitting and D.clock < B.hitting) then
+            cl.seen = -10                                             -- they've just hit: met
+            D.clashGo("CLASH", now)
+            return true
+        end
+        cl.mine, cl.arm = now, inRow and not D.posing()
+        return false
+    end
+    -- a pose of the player you fight
+    if now - cl.mine <= win then                                      -- you've just hit: met
+        cl.mine = -10
+        D.clashGo("CLASH", now)
+        return true
+    end
+    if cl.n > 0 or now - cl.lastT < D.RUN then                        -- you're playing too: it waits for your note
+        if cl.due then D.clashLand() end                              -- (one before it, not met, lands first)
+        cl.due, cl.late = now, now + win
+        if not D.rallying() then
+            D.th.B, D.B.q = nil, {}
+            D.run("main", D.clashWait)
+            cl.th = D.th.main
+        end
+        return true
+    end
+    cl.seen = now                                                     -- a note of yours may still meet it
+    return false
+end
+
+function D.clashGo(kind, now)
+    local cl = D.cl
+    cl.due, cl.mine = nil, -10
+    if kind == "CLASH" then
+        cl.n = cl.n + 1
+        D.clashes = D.clashes + 1
+        D.owed = math.max(D.owed - 1, 0)                              -- a clash needs no answer
+    end
+    if not D.posing() then D.clashNext(now) end                      -- their next one, on your rhythm
+    local A, B = D.A, D.B
+    D.th.A, D.th.B = nil, nil
+    A.q, A.due, A.counter, B.q, B.due = {}, nil, nil, {}, nil
+    D.run("main", function() D.clashMove(kind) end)
+    cl.th = D.th.main
+end
+
+-- their punch, a beat after your note. It waits a beat more for the next
+-- one before it lands: a rest in the song isn't a miss, two beats are
+function D.clashNext(now)
+    local beat = D.beat()
+    D.cl.due, D.cl.late = now + beat, now + 2 * beat + D.clashWin
+end
+
+-- notes in a row: from now on they punch back on your rhythm
+function D.clashArm()
+    local cl = D.cl
+    cl.arm = nil
+    D.clashNext(os.clock())
+    if not D.rallying() then
+        D.run("main", D.clashWait)
+        cl.th = D.th.main
+    end
+end
+
+function D.clashMove(kind)
+    local A, B, cl = D.A, D.B, D.cl
+    local s = D.sgn(A, B)
+    local half = D.reach(A, B) / 2
+    local lo = D.arena.lo + half + 1
+    local c = math.clamp((A.x + B.x) / 2, lo, math.max(D.arena.hi - half - 1, lo))
+    if kind == "CLASH" then
+        -- both in at once: the fists meet in the middle
+        local mine = (cl.n % 2 == 0) and "PUNCH_R" or "PUNCH_L"
+        D.pose(A, mine, 0.16)
+        D.shownClash()
+        D.pose(B, (mine == "PUNCH_R") and "PUNCH_L" or "PUNCH_R", 0.16)
+        D.wait(math.max(D.dash(A, c - s * half, 0, 0, { v = 280, thin = true }), D.dash(B, c + s * half, 0, 0, { v = 280, thin = true })))
+        D.clashFx(c)
+        D.frame()                                                     -- this picture is the clash: always seen
+        D.wait(0.05)
+        -- both rock back...
+        D.pose(A, "BACK", 0.12)
+        D.pose(B, "BACK", 0.12)
+        D.move(A, c - s * (half + D.SWAY), 0, 0, 0.09, { lean = -24 })
+        D.move(B, c + s * (half + D.SWAY), 0, 0, 0.09, { lean = -24 })
+        D.wait(0.1)
+        -- ...and come forward again, ready for the next
+        D.pose(A, "GUARD", 0.3)
+        D.pose(B, "GUARD", 0.3)
+        D.move(A, c - s * (half + D.SWAY * 0.6), 0, 0, 0.1, { lean = 6, ease = D.even })
+        D.move(B, c + s * (half + D.SWAY * 0.6), 0, 0, 0.1, { lean = 6, ease = D.even })
+        D.wait(0.1)
+    else
+        -- in before their hit: yours lands
+        local near = D.reach(A, B)
+        D.pose(A, "HIT", 0.12)
+        D.wait(D.dash(A, B.x - s * near, 0, 0, { v = 280, at = B, gap = s * near }))
+        D.land(A, B, s, 1, "HIT", { push = D.rnd(1, 2) })
+        D.frame()
+        D.wait(0.06)
+        D.move(A, A.x - s * D.SWAY * 0.6, 0, 0, 0.08, { lean = -10 })
+        D.wait(0.08)
+    end
+    D.clashWait()
+end
+
+-- what a clash looks like: a ring across where you meet, both your colours
+function D.clashFx(c)
+    local A, B, cl = D.A, D.B, D.cl
+    local pos = D.spot(c, (A.h + B.h) / 2 + math.min(A.chest, B.chest) * 0.9, (A.z + B.z) / 2)
+    D.ring(pos, D.arena.ax, D.rnd(3, 3.8), WHITE, 0.13, 0.22)
+    if cl.n % 3 == 0 then D.edgeRing(pos, 2.4, D.YELLOW, 0.1) end
+    local k = math.ceil(D.QUALITY[D.q].sparks / 2)
+    D.burst(pos, 2.6, A.col, k)
+    D.burst(pos, 2.6, B.col, k)
+    D.kick(0.22)
+    if cl.n == 1 then D.word(A, "CLASH!", WHITE)
+    elseif cl.n % 4 == 0 then D.word(A, "CLASH x" .. cl.n, D.YELLOW) end
+end
+
+-- ready, until their next hit: met by a note of yours (a new clash), or it lands
+function D.clashWait()
+    local A, B, cl = D.A, D.B, D.cl
+    while true do
+        local wound, idle = nil, os.clock()
+        while D.clash do
+            local now, due = os.clock(), cl.due
+            if due then
+                idle = now
+                if wound ~= due and now >= due - 0.12 then            -- they wind up, right in front of you
+                    wound = due
+                    local s = D.sgn(A, B)
+                    D.pose(B, "CHARGE", 0.14)
+                    D.dash(B, A.x + s * (D.reach(A, B) + 1.2), 0, 0, { v = 240, thin = true })
+                end
+                if now > (cl.late or due + D.clashWin) then           -- and nobody met it
+                    D.clashLand()
+                    D.frame()
+                    break
+                end
+            elseif now - idle > 0.5 then
+                break
+            end
+            D.frame()
+        end
+        D.wait(D.rnd(0.08, 0.14))
+        if not cl.due then D.wait(D.retreat(B, A)) end
+        if not (cl.due and D.clash) then return end
+    end
+end
+
+-- their hit, not met: it lands. In the middle of clashing that's your miss
+function D.clashLand()
+    local A, B, cl = D.A, D.B, D.cl
+    local missed = cl.n > 0
+    cl.due, cl.n = nil, 0
+    D.owed = 0                                                        -- that was their answer
+    local s = D.sgn(B, A)
+    local near = D.reach(B, A)
+    D.pose(B, "HIT", 0.14)
+    D.move(B, A.x - s * near, 0, B.z, 0.03, { lean = 30 })
+    if missed then
+        D.missed = D.missed + 1
+        D.word(A, "MISSED!", Color3.fromRGB(255, 85, 85))
+        D.land(B, A, s, 2, "HIT", { push = D.rnd(5, 7) })
+    else
+        D.land(B, A, s, 1, "HIT", { push = D.rnd(0.6, 1.4) })
+    end
 end
 
 -- ---------- SWAP: they're behind you ----------
@@ -19104,7 +19340,9 @@ function D.shownPose(name)
     local now = os.clock()
     if D.POSES[name] and D.POSES[name].hit then
         R.hit = { name = name, t = now }
-        if not R.near and not (R.seg and R.seg.r1 <= D.NEAR + 0.6) then
+        if R.seg and R.seg.sway then
+            R.seg, R.holdT, R.lunge = nil, 0, true                      -- rocking back from a clash: straight in again
+        elseif not R.near and not (R.seg and R.seg.r1 <= D.NEAR + 0.6) then
             R.seg, R.holdT, R.lunge = nil, 0, true                      -- not close: in for it now
         elseif R.near and not R.seg and not R.lunge and D.backOff() > 1.5 and now - (R.outT or -10) > 0.2 then
             R.out, R.lunge, R.holdT = true, true, 0                     -- on them: out, and in again for it
@@ -19115,6 +19353,13 @@ function D.shownPose(name)
     elseif name == "BLOCK" then
         R.blockT = now
     end
+end
+
+-- a clash: in to them if you're not, the punch, then straight back (not round them first)
+function D.shownClash()
+    local R = D.body
+    if not (R and D.sh and R.hit) then return end
+    R.hit.clash, R.out, R.quick = true, nil, true
 end
 
 function D.shownAnimate(vel, hop, now, away)
@@ -19142,6 +19387,7 @@ function D.shownAnimate(vel, hop, now, away)
                 t = D.shownTrack(key)
             end
             D.shownAct(t, 0.22 / D.pace)
+            if R.hit.clash then R.sway, R.holdT = true, math.max(R.holdT, now + 0.08 / D.pace) end      -- a clash: rock back after it
             R.hit = nil
         end
     elseif R.blockT then
@@ -19270,17 +19516,23 @@ function D.carry(dt)
         seg.t = seg.t + dt
         if seg.t >= seg.dur then
             R.r, R.a = seg.r1, seg.a0 + seg.da
-            R.seg, R.holdT, seg = nil, now + (seg.out and 0.03 or D.HOLD * math.clamp(D.top() / 75, 1, 2)) / D.pace, nil
+            R.seg, R.holdT, seg = nil, now + ((seg.out or seg.quick) and 0.03 or D.HOLD * math.clamp(D.top() / 75, 1, 2)) / D.pace, nil
         end
     end
     if not seg and now >= R.holdT then
         local r1, a1 = D.shownGoal()
-        local out = R.out
-        if out then                                                     -- back out, a bit round them
+        local out, sway, quick = R.out, R.sway, nil
+        R.held = R.held and D.cl.n > 0 and D.rallying() and not R.lunge or nil
+        if sway then                                                    -- a clash: straight back, and ready there
+            R.sway, R.held, out = nil, true, nil
+            r1, a1 = D.NEAR + D.SWAYBACK, a0
+        elseif R.held then                                              -- till the next one
+            r1, a1 = r0, a0
+        elseif out then                                                 -- back out, a bit round them
             R.out, R.outT, R.zig = nil, now, -(R.zig or 1)
             r1, a1 = D.NEAR + D.backOff(), a0 + R.zig * 0.5
         elseif R.lunge then
-            r1, R.lunge = D.NEAR, nil
+            r1, R.lunge, quick, R.quick = D.NEAR, nil, R.quick, nil      -- (a clash: its punch shows at once)
         end
         local da = D.wrap(a1 - a0)
         local len = math.abs(r1 - r0) + math.max(r0, r1) * math.abs(da)
@@ -19289,7 +19541,7 @@ function D.carry(dt)
             if D.A.h > 3 then lift = math.min(D.A.h * 0.6, 4)                  -- way up on your screen: a real jump
             elseif math.abs(da) > 1.2 then lift = 1.6                          -- round them: a hop
             elseif r1 - r0 > 2.5 then lift = math.min((r1 - r0) * 0.15, 0.6) end      -- back: a little hop
-            seg = { r0 = r0, a0 = a0, r1 = r1, da = da, t = 0, lift = lift, out = out,
+            seg = { r0 = r0, a0 = a0, r1 = r1, da = da, t = 0, lift = lift, out = out, sway = sway, quick = quick,
                 dur = math.max(math.max(D.MOVE * 40 / top, 0.05) / D.pace, (len + lift) / (top * 0.95 * (1 - D.RAMP))) }
             R.seg = seg
         end
@@ -19446,6 +19698,7 @@ function D.start()
     D.folder.Parent = Workspace
     D.fx, D.th, D.recent = {}, {}, {}
     D.clock, D.dt, D.late, D.owed, D.tapT, D.swapT, D.dashes = 0, 0, 0, 0, -10, -10, 0
+    D.cl, D.clashes, D.missed = { n = 0, gaps = {}, lastT = -10, seen = -10, mine = -10 }, 0, 0
     D.q = D.QUALITY[D.quality] and D.quality or "HIGH"
     D.slow, D.slowT, D.frame0 = 0, 0, 1 / 60
     D.arena, D.A, D.B, D.away, D.lastEx, D.lastBy, D.camN = nil, nil, nil, nil, nil, "A", nil
@@ -19846,6 +20099,7 @@ function D.status()
     local now, r = os.clock(), D.recent
     while r[1] and now - r[1] > 2 do table.remove(r, 1) end
     local text = string.format("You against %s: %d dashes, %.0f a second now", D.B.name, D.dashes, #r / 2)
+    if D.clashes > 0 or D.missed > 0 then text = text .. string.format(", %d clashes, %d missed", D.clashes, D.missed) end
     if D.free and D.auto then text = text .. ". They follow you while you walk" end
     if D.real and not D.body and not D.free then text = text .. ". Your real body can't dash right now (sitting or pinned)" end
     if D.q ~= D.quality then text = text .. ". Fewer effects: your game is running slowly" end
@@ -27744,6 +27998,10 @@ function F.buildTab_Fight(pages)
     toggle(206, "back", "THEY HIT BACK")
     y = y + 30
     help("AUTO FIGHT: the two of you go at it by yourselves whenever you're not playing notes. THEY HIT BACK: after your notes they answer with as many dashes. A player you fight dashes with every pose of theirs.", 42)
+    toggle(8, "clash", "CLASHES")
+    y = y + 30
+    help("CLASHES: hit a note as their hit comes in and your fists meet: you both rock back, then come in again. Their hit is a pose of the player you fight, else a punch on your rhythm. Miss it and it lands: you're knocked back.", 42)
+    slider("clashWin", "CLASH TIMING", 0.05, 0.3, "%.2f s")
     slider("gap", "HOW FAR APART", 10, 30, "%.0f")
     slider("speed", "HOW FAST", 0.5, 2, "%.2fx")
     slider("rest", "PAUSE BETWEEN ATTACKS", 0, 2, "%.2f s")
