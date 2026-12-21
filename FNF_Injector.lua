@@ -33,6 +33,21 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.26.0
+      * The dash fight as other players see it. Before, they saw a stiff
+        body sliding slowly about, punching the air far from your opponent
+        and pushing them around. Now your real body fights next to where
+        your opponent really stands, never inside them: short moves at full
+        speed, each ending on a hit, a hurt or a hop.
+      * Animations everyone sees: punches and kicks (Roblox's own sword
+        lunge and swing), getting hit, and running, jumping and standing
+        ready, which come from your game's own animations.
+      * FIGHT tab, WHAT OTHERS SEE: MY REAL BODY FIGHTS, SPEED OTHERS SEE,
+        and four boxes for your own animation IDs (PUNCH, KICK, HURT,
+        GUARD). Leave a box empty to use the built-in animation.
+      * A player you fight who gets knocked far away on your screen goes
+        back to where they really stand.
+
     v7.25.0
       * NEW: the FIGHT tab: you and an opponent fight in dashes too fast to
         follow: in, hit, knocked back, dodged, countered, and again, with
@@ -675,7 +690,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.25.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.26.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1114,14 +1129,16 @@ F.Fight = {
     shakeAmt = 60,         -- screen shake, 0 to 100
     cam     = true,        -- FIGHT CAMERA: both of you from the side
     camDist = 1,           -- how far away it is
-    real    = true,        -- your real body dashes too (that's the part everyone sees)
+    real    = true,        -- your real body fights too (that's the part everyone sees)
+    pace    = 1,           -- SPEED OTHERS SEE: how quick your real body's moves are, up to FLY's limit
+    poseIds = { PUNCH = "", KICK = "", HURT = "", GUARD = "" },   -- animation IDs others see on you; empty: built-in
 
     -- live
     on = false, A = nil, B = nil, arena = nil, body = nil, free = false, th = {}, clock = 0, dt = 0, late = 0,
     owed = 0, tapT = -10, tapGap = 0.15, swapT = -10, lastEx = nil, lastBy = nil, dashes = 0, walkT = -10, busyT = 0,
     folder = nil, fx = nil, shake = 0, darkT = -10, darkFor = 0, flashT = -10, cc = nil, q = "HIGH", slow = 0,
     camAt = nil, camBack = nil, camSide = 1, ownCF = nil, ownFov = nil, bound = false, camErr = -10,
-    binding = false, boundT = -10, refreshUI = nil, refreshList = nil, rayT = -10,
+    binding = false, boundT = -10, refreshUI = nil, refreshList = nil, rayT = -10, sh = nil,
 }
 
 -- ============================================================
@@ -17347,8 +17364,9 @@ end
 --
 --  Everything here is drawn on your screen only: your body is
 --  moved on its root joint, like AERIAL FIGHT's show. Your real
---  body follows as fast as FLY may go (Air.MAX: 40 studs/s, 500
---  in Studio and your own games), and that's what others see.
+--  body fights its own way, close to them and as fast as FLY may
+--  go (Air.MAX: 40 studs/s, 500 in Studio and your own games), with
+--  animations everyone sees: WHAT EVERYONE ELSE SEES, further down.
 --  The opponent is an FNF character from the sprites folder, a
 --  player (moved on your screen only) or the NPC that raps.
 -- ============================================================
@@ -17357,7 +17375,7 @@ local D, S = F.Fight, F.Scene
 local UP, ZERO, WHITE = Air.UP, Air.ZERO, Color3.new(1, 1, 1)
 D.BLUE, D.ORANGE, D.GREEN, D.YELLOW = Color3.fromRGB(90, 190, 255), Color3.fromRGB(255, 145, 50), Color3.fromRGB(110, 255, 130), Color3.fromRGB(255, 220, 70)
 D.LIMIT = { gap = { 8, 40 }, speed = { 0.3, 3 }, rest = { 0, 5 }, dodge = { 0, 100 }, counter = { 0, 100 },
-    shakeAmt = { 0, 100 }, camDist = { 0.4, 3 } }
+    shakeAmt = { 0, 100 }, camDist = { 0.4, 3 }, pace = { 0.5, 2 } }
 D.FLAGS = { "auto", "back", "swapHit", "streaks", "rings", "ghosts", "flashes", "words", "dark", "cam", "real" }
 D.QUALITY = {
     LOW  = { strands = 2, streaks = 4,  rings = 4,  ghosts = 2, sparks = 4 },
@@ -17672,6 +17690,7 @@ function D.pose(f, name, time, dir)
         if sing then Chars.play(a, sing) end
         a.untilT = os.clock() + (time or 0.2) / D.speed + 0.15
     end
+    if f == D.A then D.shownPose(name) end
 end
 
 -- an avatar's shoulders and hips, R15 or R6
@@ -18631,9 +18650,14 @@ end
 function D.regroup()
     local A, B = D.A, D.B
     local apart, gap = math.abs(B.x - A.x), math.min(D.arena.gap, D.arena.hi - D.arena.lo)
-    if apart > gap * 0.45 and apart < gap * 1.5 then return end
+    -- a player (or the NPC) knocked far from where they really stand goes back there,
+    -- so on your screen it's where everyone else sees your real body fight them
+    local home = B.root and B.root.Parent and D.inside((D.toLine(B.root.Position))) or nil
+    local drift = home ~= nil and math.abs(B.x - home) > 5
+    if not drift and apart > gap * 0.45 and apart < gap * 1.5 then return end
     local s = D.sgn(A, B)
     local c = math.clamp((A.x + B.x) / 2 * 0.5, D.arena.lo + gap / 2, math.max(D.arena.hi - gap / 2, D.arena.lo + gap / 2))
+    if drift then c = home - s * gap * 0.46 end
     local t = D.dash(A, c - s * gap * D.rnd(0.4, 0.52), 0, 0, { thin = true, v = 140 })
     D.wait(D.rnd(0.01, 0.05))
     t = math.max(t, D.dash(B, c + s * gap * D.rnd(0.4, 0.52), 0, 0, { thin = true, v = 150 }))
@@ -18902,7 +18926,256 @@ function D.brain()
     if D.auto then D.run("main", D.autoFight) end
 end
 
--- ---------- your real body ----------
+-- ============================================================
+--  WHAT EVERYONE ELSE SEES: your real body
+--  The fight above is on your screen only. Other players get two
+--  things: where your real body is, and the animations played on
+--  it. Chasing the fight across the stage at FLY's limit looked
+--  slow there: a stiff body sliding about. So your real body fights
+--  on its own, close in: short moves at full speed, each ending on
+--  a hit, a hurt or a hop that shows, next to where they really
+--  stand, never inside them (on their screen you're solid and push
+--  them about), and on the floor unless it jumps. It stands where
+--  you are on your screen as seen from them: close when you're on
+--  them, a few steps back when you're apart, on the side you're on.
+-- ============================================================
+D.NEAR   = 3.4     -- studs from their middle to yours, at the closest
+D.SPREAD = 4       -- how much further back than that, at most: short moves are quick ones
+                   -- (where FLY may go faster, in your own games, further: a longer dash shows the speed)
+D.MOVE   = 0.12    -- seconds one move takes at least (SPEED OTHERS SEE 1x)
+D.HOLD   = 0.06    -- and a beat still after it, for the pose
+D.RAMP   = 0.2     -- the part of a move spent speeding up, and slowing down
+D.SLOTS  = { "PUNCH", "KICK", "HURT", "GUARD" }               -- your own animation IDs, FIGHT tab
+-- Roblox's own animations, which every game can play: the sword lunge and
+-- swing for hits, and the plain run, jump, fall and idle when the game's own
+-- Animate doesn't have them
+D.BUILTIN = {
+    R15 = { lunge = "522638767", slash = "522635514", run = "507767714", jump = "507765000", fall = "507767968", hurt = "507767968", stance = "507766388" },
+    R6  = { lunge = "129967478", slash = "129967390", run = "180426354", jump = "125750702", fall = "180436148", hurt = "180436148", stance = "180435571" },
+}
+D.GAMEANIM = { run = "run", jump = "jump", fall = "fall", hurt = "fall", stance = "idle" }
+D.LAYER = { stance = "Idle", GUARD = "Idle", run = "Movement", jump = "Action2", fall = "Action2" }      -- the rest: Action3
+D.LOOPS = { stance = true, GUARD = true, run = true, fall = true }
+
+function D.wrap(a) return (a + math.pi) % (2 * math.pi) - math.pi end
+function D.polar(v) return v.Magnitude, math.atan2(v.X, v.Z) end
+function D.around(c, r, a) return c + Vector3.new(math.sin(a), 0, math.cos(a)) * r end
+
+-- how far along a move is at u (0 to 1): up to full speed, flat out, and stopping
+function D.fast(u)
+    local q = D.RAMP
+    local top = 1 / (1 - q)
+    if u < q then return top * u * u / (2 * q) end
+    if u < 1 - q then return top * (q / 2 + u - q) end
+    return 1 - top * (1 - u) * (1 - u) / (2 * q)
+end
+
+-- ---------- the animations on it ----------
+-- which one: yours from the FIGHT tab, else the game's own, else Roblox's
+function D.animId(key)
+    local mine = D.poseIds[key]
+    if mine then return (mine ~= "") and ("rbxassetid://" .. mine) or nil end
+    local folder = D.GAMEANIM[key]
+    local a = folder and D.me0.char:FindFirstChild("Animate")
+    local v = a and a:FindFirstChild(folder)
+    if v then
+        for _, c in ipairs(v:GetChildren()) do
+            if c:IsA("Animation") and c.AnimationId ~= "" then return c.AnimationId end
+        end
+    end
+    local b = D.BUILTIN[D.sh.rig][key]
+    return b and ("rbxassetid://" .. b) or nil
+end
+
+function D.shownTrack(key, list)
+    local Sh = D.sh
+    if Sh.tracks[key] ~= nil then return Sh.tracks[key] or nil end
+    Sh.tracks[key] = false
+    local id = Sh.an and D.animId(key)
+    if not id then return nil end
+    local ok, t = pcall(function()
+        local a = Instance.new("Animation")
+        a.AnimationId = id
+        if list then table.insert(list, a) end
+        return Sh.an:LoadAnimation(a)
+    end)
+    if not (ok and t) then return nil end
+    if not pcall(function() t.Priority = Enum.AnimationPriority[D.LAYER[key] or "Action3"] end) then
+        pcall(function() t.Priority = Enum.AnimationPriority.Action end)
+    end
+    t.Looped = D.LOOPS[key] or false
+    Sh.tracks[key] = t
+    return t
+end
+
+-- made once for your character and your IDs, ready before the first hit
+function D.shownSetup(me)
+    local an = me.hum:FindFirstChildOfClass("Animator")
+    local ids = table.concat({ D.poseIds.PUNCH, D.poseIds.KICK, D.poseIds.HURT, D.poseIds.GUARD }, ",")
+    if D.sh and D.sh.an == an and D.sh.ids == ids and an then return end
+    D.shownDrop()
+    D.sh = { an = an, ids = ids, rig = (me.hum.RigType == Enum.HumanoidRigType.R15) and "R15" or "R6", tracks = {},
+        made = os.clock(), lastAct = -10, actT = -10 }
+    if not an then return end
+    local list = {}
+    for _, k in ipairs({ "lunge", "slash", "run", "jump", "fall", "hurt", "stance" }) do D.shownTrack(k, list) end
+    for _, k in ipairs(D.SLOTS) do D.shownTrack(k, list) end
+    task.spawn(function()
+        pcall(function() game:GetService("ContentProvider"):PreloadAsync(list) end)
+    end)
+end
+
+-- your ID, if it plays in this game (it has loaded, or there's still time)
+function D.usable(t)
+    return t ~= nil and (t.Length > 0 or os.clock() - D.sh.made < 3)
+end
+
+function D.shownStop()
+    local Sh = D.sh
+    if not Sh then return end
+    for _, t in pairs(Sh.tracks) do
+        if t then pcall(function() if t.IsPlaying then t:Stop(0.2) end end) end
+    end
+    Sh.base, Sh.act, Sh.rate = nil, nil, nil
+end
+
+function D.shownDrop()
+    D.shownStop()
+    for _, t in pairs(D.sh and D.sh.tracks or {}) do
+        if t then pcall(function() t:Destroy() end) end
+    end
+    D.sh = nil
+end
+
+-- underneath everything: ready, running, or in the air
+function D.shownBase(key, rate)
+    local Sh = D.sh
+    local t = (key == "stance" and D.usable(D.shownTrack("GUARD"))) and D.shownTrack("GUARD") or D.shownTrack(key)
+    if Sh.base ~= t then
+        if Sh.base then Sh.base:Stop(0.15) end
+        Sh.base, Sh.rate = t, nil
+        if t then t:Play(0.15) end
+    end
+    rate = rate or 1
+    if t and (not Sh.rate or math.abs(Sh.rate - rate) > 0.15) then
+        Sh.rate = rate
+        t:AdjustSpeed(rate)
+    end
+end
+
+-- a hit or a hurt, over everything, for `time` seconds
+function D.shownAct(t, time)
+    local Sh = D.sh
+    if not t then return end
+    if Sh.act and Sh.act ~= t then Sh.act:Stop(0.08) end
+    if t.IsPlaying then t:Stop(0) end
+    Sh.act, Sh.actT, Sh.lastAct = t, os.clock() + time, os.clock()
+    t:Play(0.05)
+    if t.Length > 0 then t:AdjustSpeed(math.clamp(t.Length / time, 0.25, 5)) end
+end
+
+-- what you do on your screen goes to your real body (D.pose calls this for you)
+function D.shownPose(name)
+    local R = D.body
+    if not (R and D.sh) then return end
+    local now = os.clock()
+    if D.POSES[name] and D.POSES[name].hit then
+        R.hit = { name = name, t = now }
+        if not R.near and not (R.seg and R.seg.r1 <= D.NEAR + 0.6) then
+            R.seg, R.holdT, R.lunge = nil, 0, true                      -- not close: in for it now
+        end
+    elseif name == "HURT" then
+        R.hurtT = now
+        if R.seg and R.seg.r1 < R.seg.r0 then R.seg, R.holdT = nil, 0 end      -- knocked out of going in
+    elseif name == "BLOCK" then
+        R.blockT = now
+    end
+end
+
+function D.shownAnimate(vel, hop, now, away)
+    local R, Sh = D.body, D.sh
+    if not (Sh and Sh.an) then return end
+    local gap = 0.14 / D.pace                                         -- one pose at a time, each one seen
+    if R.hurtT then
+        if now - Sh.lastAct >= gap * 0.6 then
+            local t = D.shownTrack("HURT")
+            D.shownAct(D.usable(t) and t or D.shownTrack("hurt"), 0.24 / D.pace)
+            R.hurtT, R.hit = nil, nil
+        elseif now - R.hurtT > 0.3 then
+            R.hurtT = nil
+        end
+    elseif R.hit then
+        if now - R.hit.t > 0.6 then
+            R.hit = nil
+        elseif R.near and now - Sh.lastAct >= gap then
+            local name = R.hit.name
+            local t = D.shownTrack((name == "KICK") and "KICK" or "PUNCH")
+            if not D.usable(t) then
+                local key = (name == "SWING" or name == "UPPER" or name == "KICK") and "slash" or "lunge"
+                if key == Sh.lastKey then key = (key == "lunge") and "slash" or "lunge" end      -- never the same one twice
+                Sh.lastKey = key
+                t = D.shownTrack(key)
+            end
+            D.shownAct(t, 0.22 / D.pace)
+            R.hit = nil
+        end
+    elseif R.blockT then
+        local t = D.shownTrack("GUARD")
+        if D.usable(t) and now - Sh.lastAct >= gap then D.shownAct(t, 0.2 / D.pace) end
+        R.blockT = nil
+    end
+    if Sh.act and now > Sh.actT then
+        if Sh.act.IsPlaying then Sh.act:Stop(0.12) end
+        Sh.act = nil
+    end
+    local flat = Vector3.new(vel.X, 0, vel.Z).Magnitude
+    if hop > 0.7 then
+        D.shownBase((vel.Y > 1) and "jump" or "fall")
+    elseif flat > 6 and not away then
+        R.ranT = now
+        D.shownBase("run", math.clamp(flat / 20, 0.8, 2))
+    elseif now - (R.ranT or -10) > 0.08 then
+        D.shownBase("stance")
+    end
+end
+
+-- ---------- where it goes ----------
+-- what it fights around: the one you fight where they really are, or, when
+-- nobody else can see them (an FNF character), where they are on your screen
+function D.anchor(dt)
+    local B, R = D.B, D.body
+    local p
+    R.firm = (B.root ~= nil) and B.root.Parent ~= nil
+    if R.firm then p = B.root.Position else p = D.feet(B) end
+    p = Vector3.new(p.X, 0, p.Z)
+    if not R.c or (p - R.c).Magnitude > 30 then
+        R.c = p
+    else
+        R.c = R.c + (p - R.c) * (1 - math.exp(-dt * (R.firm and 10 or 1.5)))
+    end
+    return R.c
+end
+
+-- where you are next to them on your screen, as far and angle around them
+function D.shownGoal()
+    local A, B, R = D.A, D.B, D.body
+    local rel = A.x - B.x
+    -- a dash through them and out is a quick in and out here: going round
+    -- them takes too long. Only when you stay on their other side
+    local now, way = os.clock(), (rel >= 0) and 1 or -1
+    if not R.side then R.side = way end
+    if way ~= R.side and math.abs(rel) > 0.3 then
+        R.flipT = R.flipT or now
+        if now - R.flipT > 0.5 then R.side, R.flipT = way, nil end
+    else
+        R.flipT = nil
+    end
+    local u = math.max(math.abs(rel) - D.reach(A, B), 0)
+    local w = math.clamp(Air.MAX / 10, D.SPREAD, 10)
+    local r = D.NEAR + w * (1 - math.exp(-u / w))
+    return D.polar(D.arena.ax * (R.side * r) + D.arena.side * math.clamp(A.z - B.z, -2.5, 2.5))
+end
+
 function D.grab()
     if D.body or not D.real then return D.body ~= nil end
     local me = D.me0
@@ -18919,9 +19192,12 @@ function D.grab()
     lv.MaxForce = math.max(root.AssemblyMass, 1) * Workspace.Gravity * 40
     lv.VectorVelocity = ZERO
     lv.Parent = root
-    D.body = { att = att, lv = lv, pos = root.Position, auto = hum.AutoRotate, solid = {} }
+    local p, look = root.Position, root.CFrame.LookVector
+    D.body = { att = att, lv = lv, pos = p, auto = hum.AutoRotate, solid = {}, holdT = 0,
+        gy = S.floorY(p, 0, me.stand + 8) or (p.Y - me.stand), yaw = math.atan2(-look.X, -look.Z) }
     hum.AutoRotate = false
     hum.PlatformStand = true
+    D.shownSetup(me)
     return true
 end
 
@@ -18929,6 +19205,7 @@ function D.letGo()
     local R, me = D.body, D.me0
     D.body = nil
     if not R then return end
+    D.shownStop()
     pcall(function() R.lv:Destroy() end)
     pcall(function() R.att:Destroy() end)
     for p in pairs(R.solid) do
@@ -18950,24 +19227,80 @@ function D.letGo()
     end
 end
 
--- it goes after the one you see, as fast as it may
+-- every frame: one quick move at a time, along the floor, round them, never in them
 function D.carry(dt)
-    local R, me, A = D.body, D.me0, D.A
+    local R, me = D.body, D.me0
     if not R then return end
     if not (R.lv and R.lv.Parent) then
         D.stop("the game stopped it")
         return
     end
     if not me.hum.PlatformStand then me.hum.PlatformStand = true end
-    local go = D.spot(A.x, A.h, A.z) + UP * me.stand - R.pos
+    local now = os.clock()
+    local c = D.anchor(dt)
+    local r0, a0 = D.polar(Vector3.new(R.pos.X, 0, R.pos.Z) - c)
+    if not R.r then R.r, R.a = r0, a0 end
+    local seg = R.seg
+    if seg then
+        seg.t = seg.t + dt
+        if seg.t >= seg.dur then
+            R.r, R.a = seg.r1, seg.a0 + seg.da
+            R.seg, R.holdT, seg = nil, now + D.HOLD / D.pace, nil
+        end
+    end
+    if not seg and now >= R.holdT then
+        local r1, a1 = D.shownGoal()
+        if R.lunge then r1, R.lunge = D.NEAR, nil end
+        local da = D.wrap(a1 - a0)
+        local len = math.abs(r1 - r0) + math.max(r0, r1) * math.abs(da)
+        if len > 1.2 then
+            local lift = 0
+            if D.A.h > 3 then lift = math.min(D.A.h * 0.6, 4)                  -- way up on your screen: a real jump
+            elseif math.abs(da) > 1.2 then lift = 1.6                          -- round them: a hop
+            elseif r1 - r0 > 2.5 then lift = math.min((r1 - r0) * 0.15, 0.6) end      -- back: a little hop
+            seg = { r0 = r0, a0 = a0, r1 = r1, da = da, t = 0, lift = lift,
+                dur = math.max(D.MOVE / D.pace, (len + lift) / (Air.MAX * 0.95 * (1 - D.RAMP))) }
+            R.seg = seg
+        end
+    end
+    local want, hop
+    if seg then
+        local u = math.clamp(seg.t / seg.dur, 0, 1)
+        local e = D.fast(u)
+        local r = seg.r0 + (seg.r1 - seg.r0) * e
+        if R.firm then r = math.max(r, (math.abs(seg.da) > 1.2) and D.NEAR * 1.15 or D.NEAR) end
+        want, hop = D.around(c, r, seg.a0 + seg.da * e), seg.lift * 4 * u * (1 - u)
+    else
+        want, hop = D.around(c, R.firm and math.max(R.r, D.NEAR) or R.r, R.a), 0
+    end
+    R.near = r0 <= D.NEAR + 1.3
+    local gy = S.floorY(Vector3.new(want.X, R.gy + 1, want.Z), 3, 8) or R.gy
+    R.gy = gy
+    local go = Vector3.new(want.X, gy + me.stand + hop, want.Z) - R.pos
     local most = Air.MAX * 0.98 * dt
     if go.Magnitude > most then go = go.Unit * most end
-    R.pos = R.pos + go
-    local vel = go / dt
-    me.root.CFrame = CFrame.new(R.pos) * D.arena.rot * CFrame.Angles(0, A.ang, 0)
+    local pos = R.pos + go
+    if R.firm then
+        local v = Vector3.new(pos.X, 0, pos.Z) - c
+        if v.Magnitude < D.NEAR * 0.92 then
+            local out = (v.Magnitude > 0.05) and v.Unit or D.arena.ax * (R.side or -1)
+            local at = c + out * (D.NEAR * 0.92)
+            local fix = Vector3.new(at.X, pos.Y, at.Z) - R.pos
+            if fix.Magnitude > most then fix = fix.Unit * most end
+            pos = R.pos + fix
+        end
+    end
+    local vel = (pos - R.pos) / dt
+    R.pos = pos
+    local look = c - Vector3.new(pos.X, 0, pos.Z)                    -- always facing them
+    if look.Magnitude > 0.3 then
+        R.yaw = R.yaw + D.wrap(math.atan2(-look.X, -look.Z) - R.yaw) * (1 - math.exp(-dt * 16))
+    end
+    me.root.CFrame = CFrame.new(pos) * CFrame.Angles(0, R.yaw, 0)
     me.root.AssemblyLinearVelocity = vel
     me.root.AssemblyAngularVelocity = ZERO
     R.lv.VectorVelocity = vel
+    D.shownAnimate(vel, hop, now, vel:Dot(-look) > 0)
 end
 
 -- Free: you walk about yourself. The fight waits, they stay on you, and
@@ -19495,7 +19828,8 @@ end))
 
 -- ---------- saving ----------
 function D.save()
-    local d = { key = D.key, swapKey = D.swapKey, foe = D.foe, me = D.me, quality = D.quality }
+    local d = { key = D.key, swapKey = D.swapKey, foe = D.foe, me = D.me, quality = D.quality, poseIds = {} }
+    for _, k in ipairs(D.SLOTS) do d.poseIds[k] = D.poseIds[k] end
     for _, k in ipairs(D.FLAGS) do d[k] = D[k] end
     for k in pairs(D.LIMIT) do d[k] = D[k] end
     return d
@@ -19509,6 +19843,12 @@ function D.load(d)
     if d.foe == "CHAR" or d.foe == "PLAYER" or d.foe == "NPC" then D.foe = d.foe end
     if d.me == "AVATAR" or d.me == "BF" then D.me = d.me end
     if type(d.quality) == "string" and D.QUALITY[d.quality] then D.quality = d.quality end
+    if type(d.poseIds) == "table" then
+        for _, k in ipairs(D.SLOTS) do
+            local v = d.poseIds[k]
+            if type(v) == "string" and #v <= 20 and v:match("^%d*$") then D.poseIds[k] = v end
+        end
+    end
     for _, k in ipairs(D.FLAGS) do
         if type(d[k]) == "boolean" then D[k] = d[k] end
     end
@@ -27393,12 +27733,36 @@ function F.buildTab_Fight(pages)
     toggle(206, "words", "DODGE! COUNTER!")
     y = y + 30
     toggle(8, "cam", "FIGHT CAMERA")
-    toggle(206, "real", "MY REAL BODY DASHES")
     y = y + 34
     slider("shakeAmt", "SCREEN SHAKE", 0, 100, "%.0f%%")
     slider("camDist", "CAMERA DISTANCE", 0.5, 2, "%.2fx")
     endRow()
-    help(string.format("All of this is on your screen. With MY REAL BODY DASHES, everyone sees you dash as well, at %.0f studs/s at most, so a bit calmer than you see it. They don't see your opponent move.", Air.MAX), 42)
+    help("All of this is on your screen only: nobody else sees the effects, or your opponent move.", 28)
+
+    -- ---- what everyone else sees ----
+    section("WHAT OTHERS SEE", C(110,255,130))
+    help(string.format("Other players only see your real body and the animations on it. It fights right next to where your opponent really stands, never inside them: short moves at up to %.0f studs/s, each ending on a hit, a hurt or a hop.", Air.MAX), 42)
+    toggle(8, "real", "MY REAL BODY FIGHTS")
+    y = y + 32
+    slider("pace", "SPEED OTHERS SEE", 0.5, 2, "%.2fx")
+    endRow()
+    F.makeLabel(pg, "POSES THEY SEE ON YOU (animation IDs)", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,16), C(160,160,160), Enum.TextXAlignment.Left, 9)
+    y = y + 20
+    for i, slot in ipairs(D.SLOTS) do
+        local x = (i % 2 == 1) and 8 or 206
+        F.makeLabel(pg, slot, UDim2.new(0,x,0,y), UDim2.new(0,52,0,28), C(110,255,130), Enum.TextXAlignment.Left, 10)
+        local box = F.makeBox(pg, UDim2.new(0,x+54,0,y), UDim2.new(0,136,0,28), "built-in", D.poseIds[slot])
+        box.FocusLost:Connect(function()
+            local id = box.Text:match("%d+") or ""
+            if #id > 20 then id = id:sub(1, 20) end
+            box.Text = id
+            if D.poseIds[slot] == id then return end
+            D.poseIds[slot] = id
+            if D.body and D.me0 then D.shownSetup(D.me0) end         -- in the middle of a fight: from the next move on
+        end)
+        if i % 2 == 0 then y = y + 32 end
+    end
+    help("Empty: Roblox's own sword lunge and swing for hits, and your game's own run, jump and idle, which every game can play. Use IDs your game can play, like your note poses.", 42)
 
     -- ---- words that change ----
     D.refreshUI = function()
