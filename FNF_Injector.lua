@@ -33,6 +33,24 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.30.0
+      * NEW: FRAMES in the CUTTER tab, for snappy poses like FNF's own
+        sprites. Pick the frames you want and the note jumps from one to
+        the next, each one held, with nothing in between.
+        - + ADD FRAME takes the pose in the preview. MAKE FRAMES cuts
+          them from your slice for you, and MAKE ALL 4 does every note.
+        - Click a frame to see it, move it, HOLD it for longer, set it
+          again or delete it. PLAY FRAMES shows them in the preview, and
+          UNDO takes back a MAKE, CLEAR or DELETE.
+        - Frames can come from any animation: type its ID, or go through
+          your saved ones with NEXT SAVED.
+        - FRAMES A SECOND (24, like FNF), and WHILE HELD: STAY or REPEAT.
+        - NORMAL and ALT poses each have their own. They're saved with
+          your settings and in the CUTTER SLOTS, and the NPC that raps
+          for you plays them too.
+      * CUTTER: while an animation is loading, or when this game blocks it,
+        marks no longer go by the length of the one before it.
+
     v7.29.0
       * The dash fight, polished (FIGHT tab):
         - FINISHER (on to start): stopping the fight ends it with one
@@ -732,7 +750,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.29.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.30.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1258,7 +1276,36 @@ local Cut = {
     altShown  = false,     -- what the screen last showed
     altPicking = false,    -- choosing a new ALT key
     altFlipAt = nil,       -- when the key last switched it (for Alt+Tab)
+
+    -- FRAMES: a note can jump between picked frames instead of moving through
+    -- its slice. Each slice keeps its own: frames = { { id, t, n }, ... } (n =
+    -- how many ticks it's held) and framesOn.
+    fr = {
+        MAX = 16, fps = 24, make = 4,
+        loop = false,           -- WHILE HELD: go through them again and again
+        resend = false,         -- play the track again on every jump
+        list = nil, at = 0,     -- the frames your body is playing, and which one it's on
+        sel = nil, selFor = nil, undo = nil, savedAt = 0, ui = nil,             -- the editor
+        playing = false, t0 = 0, shown = nil, rig = {}, rigFor = nil, cur = nil, -- its preview
+    },
 }
+
+-- frames from a save or a slot, with anything that isn't one left out
+function Cut.cleanFrames(list)
+    local out = {}
+    if type(list) ~= "table" then return out end
+    for _, f in ipairs(list) do
+        if type(f) == "table" and type(f.id) == "string" then
+            local id, t, n = f.id:gsub("%D", ""), tonumber(f.t), tonumber(f.n)
+            if id ~= "" and t and t >= 0 and t < 3600 then
+                n = (n and n == n) and math.clamp(math.floor(n), 1, 8) or 1
+                table.insert(out, { id = id, t = t, n = n })
+            end
+        end
+        if #out >= Cut.fr.MAX then break end
+    end
+    return out
+end
 
 -- ============================================================
 --  POSE HOLD STATE
@@ -4123,7 +4170,9 @@ function Save.collect()
 
         cutterResponse = { reach = Cut.reach, snap = Cut.snap, reverse = Cut.reverse,
                            returnPause = Cut.returnPause, returnTime = Cut.returnTime,
-                           holdAfterReturn = Cut.holdAfterReturn, quick = Cut.quick },
+                           holdAfterReturn = Cut.holdAfterReturn, quick = Cut.quick,
+                           frameFps = Cut.fr.fps, frameMake = Cut.fr.make,
+                           frameLoop = Cut.fr.loop, frameSend = Cut.fr.resend },
         cutter = { id = cutterAnimId, slices = {
             LEFT = cutterSlices.LEFT, DOWN = cutterSlices.DOWN,
             UP = cutterSlices.UP, RIGHT = cutterSlices.RIGHT } },
@@ -4429,6 +4478,10 @@ function Save.apply(d, silentUi)
                 Cut.holdAfterReturn = d.cutterResponse.holdAfterReturn
             end
             if type(d.cutterResponse.quick) == "boolean" then Cut.quick = d.cutterResponse.quick end
+            Cut.fr.fps = math.clamp(math.floor(num(d.cutterResponse.frameFps, Cut.fr.fps)), 1, 60)
+            Cut.fr.make = math.clamp(math.floor(num(d.cutterResponse.frameMake, Cut.fr.make)), 1, Cut.fr.MAX)
+            if type(d.cutterResponse.frameLoop) == "boolean" then Cut.fr.loop = d.cutterResponse.frameLoop end
+            if type(d.cutterResponse.frameSend) == "boolean" then Cut.fr.resend = d.cutterResponse.frameSend end
         end
         if type(d.cutter) == "table" then
             -- an empty saved id keeps the default instead of wiping it
@@ -4439,6 +4492,7 @@ function Save.apply(d, silentUi)
                     cutterSlices[k] = {
                         start = num(s.start, 0), stop = num(s.stop, 0),
                         id = type(s.id) == "string" and s.id or "",
+                        frames = Cut.cleanFrames(s.frames), framesOn = s.framesOn == true,
                     }
                 end
             end
@@ -4452,6 +4506,7 @@ function Save.apply(d, silentUi)
                     Cut.alt.slices[k] = {
                         start = num(s.start, 0), stop = num(s.stop, 0),
                         id = type(s.id) == "string" and s.id:gsub("%D", "") or "",
+                        frames = Cut.cleanFrames(s.frames), framesOn = s.framesOn == true,
                     }
                 end
             end
@@ -16201,7 +16256,7 @@ function Copy.npcStart(model)
     N.yaw = math.atan2(-lv.X, -lv.Z)
     N.animr = chum:FindFirstChildOfClass("Animator") or Instance.new("Animator", chum)
     N.tracks, N.held, N.joints = {}, {}, {}
-    N.cur, N.freezeAt, N.freezeTo, N.backAt = nil, nil, nil, nil
+    N.cur, N.freezeAt, N.freezeTo, N.backAt, N.fr = nil, nil, nil, nil, nil
     N.presses = 0
 
     -- your poses only fit a body of the same kind as yours (R6 or R15)
@@ -16246,7 +16301,7 @@ function Copy.npcStop(why)
     if N.clone then pcall(function() N.clone:Destroy() end) end
     N.clone, N.model, N.root, N.animr, N.idleTrack, N.cur = nil, nil, nil, nil, nil, nil
     N.tracks, N.held, N.joints = {}, {}, {}
-    N.freezeAt, N.freezeTo, N.backAt = nil, nil, nil
+    N.freezeAt, N.freezeTo, N.backAt, N.fr = nil, nil, nil, nil
     if had then Copy.npcSay(why or "stopped") end
     return had
 end
@@ -16281,8 +16336,16 @@ function Copy.npcPress(row, id, slice)
     N.held[row.dir] = true
     N.backAt = nil
     N.presses = N.presses + 1
+    N.fr = nil
     if N.simple or not id or id == "" then
         Copy.npcSimple(dir)
+        return
+    end
+    local frames = slice and F.cutFrames(slice)
+    if frames and Copy.npcTrack(id, false) then
+        N.freezeAt, N.freezeTo = nil, nil
+        N.fr = { list = frames, t0 = os.clock(), at = 0 }
+        Copy.npcFrames(os.clock())
         return
     end
     local looped = (row.holdLoop and not slice) and true or false
@@ -16335,6 +16398,30 @@ function Copy.npcRelease(row)
     if next(N.held) == nil then N.backAt = os.clock() + N.backAfter end
 end
 
+-- FRAMES: the NPC jumps through them like you do
+function Copy.npcFrames(now)
+    local N, R = Copy.npc, Copy.npc.fr
+    local tick = 1 / math.clamp(Cut.fr.fps, 1, 60)
+    local again = Cut.fr.loop and #R.list > 1 and next(N.held) ~= nil
+    if again and now - R.t0 >= F.frameTicks(R.list) * tick then R.t0 = now end
+    local i = F.frameAt(R.list, now - R.t0, tick)
+    if i ~= R.at then
+        R.at = i
+        local f = R.list[i]
+        local tr = Copy.npcTrack(f.id, false)
+        if tr then
+            local old = N.cur
+            N.cur = tr
+            tr.Priority = PRIORITY
+            if not tr.IsPlaying then tr:Play(0) end
+            tr:AdjustSpeed(0)
+            tr.TimePosition = (tr.Length > 0) and math.min(f.t, math.max(tr.Length - 0.01, 0)) or f.t
+            if old and old ~= tr then pcall(function() old:Stop(0) end) end
+        end
+    end
+    if i == #R.list and not again then N.fr = nil end
+end
+
 function Copy.npcStep(dt)
     local N = Copy.npc
     if not N.clone then return end
@@ -16343,6 +16430,7 @@ function Copy.npcStep(dt)
         return
     end
     local now = os.clock()
+    if N.fr then Copy.npcFrames(now) end
     -- a pose that's got to its last frame stays there
     if N.freezeAt and now >= N.freezeAt then
         local tr = N.cur
@@ -16356,7 +16444,7 @@ function Copy.npcStep(dt)
     if N.backAt and now >= N.backAt then
         N.backAt = nil
         if N.cur and N.cur.IsPlaying then pcall(function() N.cur:Stop(BLEND_OUT + 0.1) end) end
-        N.cur, N.freezeAt, N.freezeTo = nil, nil, nil
+        N.cur, N.freezeAt, N.freezeTo, N.fr = nil, nil, nil, nil
         for _, j in pairs(N.joints) do j.want = CFrame.new() end
     end
     -- SIMPLE arm poses ease in and out
@@ -16539,6 +16627,7 @@ function F.cutterPut(id, dir, len)
     s.id = id
     s.start = 0
     if (len or 0) > 0 then s.stop = len end
+    Cut.framesOff(s, dir)
     pcall(F.cutterTrackFor, id)
     if Cut.idBoxes[dir] then Cut.idBoxes[dir].Text = id end
     if Cut.selDir == dir and Cut.wm then pcall(Cut.editDir, dir, true) end
@@ -16572,10 +16661,15 @@ end
 -- on and that note has one, otherwise the normal one.
 function F.cutterActive(dir)
     if F.altActive() then
-        local id = F.cutIdIn(true, dir)
-        if id ~= "" then return Cut.alt.slices[dir], id, true end
+        local s = Cut.alt.slices[dir]
+        local fr = F.cutFrames(s)
+        local id = fr and fr[#fr].id or F.cutIdIn(true, dir)
+        if id ~= "" then return s, id, true end
     end
-    return cutterSlices[dir], F.cutIdIn(false, dir), false
+    -- a note in frames: the animation its pose (the last one) comes from
+    local s = cutterSlices[dir]
+    local fr = F.cutFrames(s)
+    return s, fr and fr[#fr].id or F.cutIdIn(false, dir), false
 end
 
 -- Every note press: pick the slice, then count the run of notes.
@@ -16701,6 +16795,9 @@ function F.cutterLoadTrack()
         F.cutterTrackFor(F.cutIdIn(false, dir))
         local a = F.cutIdIn(true, dir)
         if a ~= "" then F.cutterTrackFor(a) end
+        for _, alt in ipairs({ false, true }) do
+            for _, f in ipairs(F.cutFrames(F.cutSet(alt)[dir]) or {}) do F.cutterTrackFor(f.id) end
+        end
     end
     cutterTrack = F.cutterTrackFor(cutterAnimId) or cutterTrack
     return cutterTrack
@@ -16749,11 +16846,135 @@ function F.cutterWarm()
     end)
 end
 
+-- ── FRAMES ──────────────────────────────────────────────────────
+-- FNF's sprites don't glide into a pose: a few drawings, each one held, and
+-- nothing in between. A note with FRAMES does the same. It jumps from one
+-- picked frame to the next and stays on the last one.
+
+-- the frames a note plays, or nil when it plays its slice
+function F.cutFrames(s)
+    local l = s and s.framesOn and s.frames
+    return (type(l) == "table" and #l > 0) and l or nil
+end
+
+-- how many ticks all of them last, and how many go by before the last one shows
+function F.frameTicks(list)
+    local all = 0
+    for _, f in ipairs(list) do all = all + (f.n or 1) end
+    return all, all - (list[#list].n or 1)
+end
+
+-- which frame shows t seconds in
+function F.frameAt(list, t, tick)
+    local left = t / tick + 0.001
+    for i, f in ipairs(list) do
+        left = left - (f.n or 1)
+        if left < 0 then return i end
+    end
+    return #list
+end
+
+-- The ones whose animation has arrived. One this game won't play is left
+-- out, so the others still work.
+function F.framesReady(list)
+    local out = {}
+    for _, f in ipairs(list) do
+        local tr = F.cutterTrackFor(f.id)
+        if tr and tr.Length > 0 then table.insert(out, f) end
+    end
+    return out
+end
+
+-- Put your body on one frame, that instant. A frame from another animation
+-- takes over from the one before it with no gap and no blend.
+function F.frameShow(f)
+    local tr = F.cutterTrackFor(f.id)
+    if not tr or tr.Length <= 0 then return end
+    local old = cutterTrack
+    if old and Hold.track == old then Hold.track = tr end    -- a pose being held moves along with it
+    cutterTrack = tr
+    if Cut.fr.resend or not tr.IsPlaying then tr:Play(0, 1, 0) end
+    tr:AdjustSpeed(0)
+    tr.TimePosition = math.clamp(f.t, 0, math.max(tr.Length - 0.001, 0))
+    if old and old ~= tr then pcall(function() old:Stop(0) end) end
+end
+
+-- One press: through the frames, then F.cutterLanded on the last one.
+-- limit = FAST TAPS: the most seconds it may take to get there.
+function F.cutterFrames(list, gen, limit)
+    local R = Cut.fr
+    local all, before = F.frameTicks(list)
+    local tick = 1 / math.clamp(R.fps, 1, 60)
+    if limit and before * tick > limit then tick = limit / before end
+    R.list, R.at = list, 0
+    local t0, landed = os.clock(), false
+
+    local function step()      -- false: nothing more to do
+        local t = os.clock() - t0
+        if landed then
+            if Cut.upGen == gen then       -- let go in the middle of a repeat: end on the pose
+                if R.at ~= #list then R.at = #list; F.frameShow(list[#list]) end
+                return false
+            end
+            t = t % (all * tick)
+        end
+        local i = F.frameAt(list, t, tick)
+        if i ~= R.at then R.at = i; F.frameShow(list[i]) end
+        if i == #list and not landed then
+            landed = true
+            F.cutterLanded(cutterTrack, gen)
+            return R.loop and before > 0 and Cut.reverse ~= "AUTO" and Cut.upGen ~= gen
+        end
+        return true
+    end
+
+    if not step() then return end          -- the first frame shows on the press itself
+    task.spawn(function()
+        while true do
+            RunService.RenderStepped:Wait()
+            if gen ~= Cut.sliceGen or not cutterTrack or not cutterTrack.IsPlaying then return end
+            if not step() then return end
+        end
+    end)
+end
+
+-- PLAY IT BACK for frames: the same jumps the other way, to the first one
+function F.framesBack(gen)
+    local R = Cut.fr
+    local list, from = R.list, R.at
+    local dur = math.max(Cut.returnTime, 0.01)
+    task.spawn(function()
+        local t0 = os.clock()
+        while gen == Cut.sliceGen and cutterTrack and cutterTrack.IsPlaying do
+            local k = math.clamp((os.clock() - t0) / dur, 0, 1)
+            local i = math.max(1, from - math.ceil(k * (from - 1)))
+            if i ~= R.at then R.at = i; F.frameShow(list[i]) end
+            if k >= 1 then break end
+            RunService.RenderStepped:Wait()
+        end
+        if gen ~= Cut.sliceGen or not cutterTrack or not cutterTrack.IsPlaying then return end
+        F.cutterHome(cutterTrack)
+    end)
+end
+
+-- It's back at its start frame: stay on it, or blend out
+function F.cutterHome(track)
+    if Cut.holdAfterReturn then
+        -- Pose Hold decides how long (its timer, or until the next note).
+        -- With Pose Hold off it simply stays here until you play again.
+        if Hold.enabled and Hold.cutter then Hold.start(track, "slice") end
+    else
+        if Hold.track == track then Hold.detach() end
+        track:Stop(BLEND_OUT)
+    end
+end
+
 -- Walk the slice back to its first frame, then hold it there.
 -- Stepped by hand rather than with a negative speed, so the timing is
 -- exact and it can't overshoot past the start of the clip.
 function F.cutterReverse(track, gen)
     if not track or not track.IsPlaying then return end
+    if Cut.fr.list then F.framesBack(gen); return end
     local from = track.TimePosition
     local to = Cut.sliceStart
     local dur = math.max(Cut.returnTime, 0.01)
@@ -16771,14 +16992,7 @@ function F.cutterReverse(track, gen)
         -- back at the original pose: pin it exactly on that frame
         track:AdjustSpeed(0)
         track.TimePosition = to
-        if Cut.holdAfterReturn then
-            -- Pose Hold decides how long (its timer, or until the next note).
-            -- With Pose Hold off it simply stays here until you play again.
-            if Hold.enabled and Hold.cutter then Hold.start(track, "slice") end
-        else
-            if Hold.track == track then Hold.detach() end
-            track:Stop(BLEND_OUT)
-        end
+        F.cutterHome(track)
     end)
 end
 
@@ -16815,6 +17029,7 @@ function F.cutterRun(track, slice, gen, reach)
     a, b = math.max(0, a), math.max(0, b)
     local span = b - a
     Cut.sliceStart = a
+    Cut.fr.list = nil          -- a slice, not frames
 
     -- already playing: don't call Play again, which restarts and hitches.
     -- Just move the playhead.
@@ -16856,6 +17071,9 @@ function F.cutterPlaySlice(dir, slice, id)
     if not slice then slice, id = F.cutterActive(dir) end
     if not slice then return end
     if not id or id == "" then return end
+    local frames = F.cutFrames(slice)
+    local ready = frames and F.framesReady(frames)
+    if ready and ready[1] then id = ready[1].id end      -- it starts on this one
     local tr = F.cutterTrackFor(id)
     if not tr then return end
 
@@ -16866,7 +17084,10 @@ function F.cutterPlaySlice(dir, slice, id)
 
     -- moving to a slice from a DIFFERENT animation: retire the old track fast
     if cutterTrack and cutterTrack ~= tr and cutterTrack.IsPlaying then
-        if Hold.track == cutterTrack then Hold.clear(false)
+        if frames then                               -- frames cut straight over, no blend
+            if Hold.track == cutterTrack then Hold.detach() end
+            pcall(function() cutterTrack:Stop(0) end)
+        elseif Hold.track == cutterTrack then Hold.clear(false)
         else pcall(function() cutterTrack:Stop(0.05) end) end
     end
     -- same track: hand the held pose straight over, no gap back to idle
@@ -16883,13 +17104,14 @@ function F.cutterPlaySlice(dir, slice, id)
 
     -- FAST TAPS: tapping quicker than the reach time would cut each slice
     -- off before it lands, so each one lands inside half the gap instead
-    local reach = Cut.reach
+    local reach, limit = Cut.reach, nil
     if Cut.quick and gap < 0.5 then
-        reach = math.min(reach, math.max(0.025, gap * 0.45))
+        limit = math.max(0.025, gap * 0.45)
+        reach = math.min(reach, limit)
     end
 
     if tr.Length > 0 then
-        F.cutterRun(tr, slice, gen, reach)
+        if frames then F.cutterFrames(ready, gen, limit) else F.cutterRun(tr, slice, gen, reach) end
         return
     end
 
@@ -16909,7 +17131,7 @@ function F.cutterPlaySlice(dir, slice, id)
         if Cut.waitGen == gen then Cut.waitGen = 0 end
         if gen ~= Cut.sliceGen or tr.Length <= 0 then return end
         cutterTrack = tr
-        F.cutterRun(tr, slice, gen, reach)
+        if frames then F.cutterFrames(F.framesReady(frames), gen, limit) else F.cutterRun(tr, slice, gen, reach) end
     end)
 end
 
@@ -21062,6 +21284,7 @@ function Lib.cleanSlices(src)
             start = tonumber(v.start) or 0,
             stop = tonumber(v.stop) or 0,
             id = type(v.id) == "string" and (v.id:gsub("%D", "")) or "",
+            frames = Cut.cleanFrames(v.frames), framesOn = v.framesOn == true,
         }
     end
     return out
@@ -25260,6 +25483,7 @@ end
 -- Put the clone on an exact time in the clip and freeze it there.
 function Cut.seek(t)
     Cut.playhead = math.clamp(t or 0, 0, math.max(Cut.length, 0))
+    Cut.rigOff()
     local tr = Cut.track
     if tr then
         if not tr.IsPlaying then tr:Play(0) end
@@ -25284,6 +25508,12 @@ end
 
 -- Coloured regions on the timeline for each direction's slice.
 function Cut.drawSlices()
+    for _, dir in ipairs(ARROW_ORDER) do
+        local s = Cut.eset()[dir]
+        if Cut.startBoxes[dir] then Cut.startBoxes[dir].Text = string.format("%.2f", s.start) end
+        if Cut.stopBoxes[dir] then Cut.stopBoxes[dir].Text = string.format("%.2f", s.stop) end
+    end
+    Cut.paintFrames()
     if Cut.length <= 0 then
         for _, f in pairs(Cut.sliceFrames) do f.Visible = false end
         return
@@ -25303,17 +25533,18 @@ function Cut.drawSlices()
             f.Size = UDim2.new(math.max(b - a, 0.004), 0, 0.25, 0)
             f.BackgroundTransparency = (dir == Cut.selDir) and 0.05 or 0.45
         end
-        if Cut.startBoxes[dir] then Cut.startBoxes[dir].Text = string.format("%.2f", s.start) end
-        if Cut.stopBoxes[dir] then Cut.stopBoxes[dir].Text = string.format("%.2f", s.stop) end
     end
 end
 
-function Cut.loadAnim(id)
+-- at = where in it to stop (its start, if you don't say)
+function Cut.loadAnim(id, at)
     if not id or id == "" then F.notify("Enter an animation ID", "warn"); return end
     if not Cut.clone then Cut.buildClone() end
     if not Cut.animator then F.notify("Preview rig unavailable", "error"); return end
 
     if Cut.track then pcall(function() Cut.track:Stop(0) end) end
+    Cut.rigOff()
+    Cut.length, Cut.playhead = 0, 0          -- not known until it's here
     local ok, tr = pcall(function()
         local a = Instance.new("Animation")
         a.AnimationId = "rbxassetid://" .. id
@@ -25352,7 +25583,7 @@ function Cut.loadAnim(id)
         end
         if Cut.lenLbl then Cut.lenLbl.Text = "LENGTH " .. Cut.fmt(Cut.length) end
         if Cut.statusLbl then Cut.statusLbl.Text = "ready — drag the timeline to scrub" end
-        Cut.seek(0)
+        Cut.seek(at or 0)
         Cut.drawSlices()
         -- warm the gameplay track for this source so the first press is instant
         F.cutterTrackFor(id)
@@ -25388,6 +25619,7 @@ function Cut.editDir(dir, force)
 end
 
 function Cut.setPlaying(state)
+    if Cut.fr.playing then Cut.framesPlay(false) end
     Cut.playing = state and Cut.length > 0
     if Cut.playBtn then
         Cut.playBtn.Text = Cut.playing and "PAUSE" or "PLAY"
@@ -25399,6 +25631,7 @@ function Cut.startLoop()
     if Cut.conn then return end
     Cut.conn = F.own(RunService.RenderStepped:Connect(function(dt)
         if not Cut.vp or not Cut.vp.Parent then return end
+        if Cut.fr.playing then Cut.framesStep(); return end
         if Cut.playing and Cut.length > 0 then
             local lo, hi = 0, Cut.length
             if Cut.loopSlice then
@@ -25411,6 +25644,389 @@ function Cut.startLoop()
             Cut.seek(t)
         end
     end))
+end
+
+-- ============================================================
+--  FRAMES — snappy poses made of frames you pick
+--  A note with frames jumps between them like an FNF sprite instead of
+--  moving through its slice. The frames can come from any animation.
+-- ============================================================
+-- a note's frames in the set the editor shows, and its slice
+function Cut.frameList(dir)
+    local s = Cut.eset()[dir or Cut.selDir]
+    if type(s.frames) ~= "table" then s.frames = {} end
+    return s.frames, s
+end
+
+-- remember these notes' frames, so UNDO can put them back
+function Cut.framesKeep(dirs)
+    local u = { alt = Cut.editAlt, was = {} }
+    for _, dir in ipairs(dirs) do
+        local l, s = Cut.frameList(dir)
+        u.was[dir] = { frames = Cut.cleanFrames(l), on = s.framesOn }
+    end
+    Cut.fr.undo = u
+end
+
+function Cut.framesUndo()
+    local u = Cut.fr.undo
+    if not u then F.notify("Nothing to undo", "info"); return end
+    Cut.fr.undo = nil
+    for dir, w in pairs(u.was) do
+        local s = F.cutSet(u.alt)[dir]
+        s.frames, s.framesOn = w.frames, w.on
+    end
+    Cut.fr.sel = nil
+    Cut.paintFrames()
+end
+
+-- + ADD FRAME: the frame in the preview goes on the end of the note's frames
+function Cut.frameAdd()
+    if Cut.length <= 0 then F.notify("Load an animation first", "warn"); return end
+    local l, s = Cut.frameList()
+    if #l >= Cut.fr.MAX then F.notify("That's the most frames a note can have", "warn"); return end
+    table.insert(l, { id = Cut.editId, t = Cut.playhead, n = 1 })
+    s.framesOn = true
+    Cut.fr.sel = #l
+    F.cutterTrackFor(Cut.editId)
+    Cut.paintFrames()
+end
+
+-- Frames cut from the note's slice: a big jump first, then smaller and
+-- smaller steps into the pose, the way a sprite lands.
+function Cut.framesMake(dirs)
+    local ok, not_ = {}, {}
+    for _, dir in ipairs(dirs) do
+        local s = Cut.eset()[dir]
+        local there = Cut.eid(dir) ~= "" and math.abs(s.stop - s.start) > 0.01
+        table.insert(there and ok or not_, dir)
+    end
+    if #ok == 0 then F.notify("MARK START and MARK STOP first: the frames are cut from there", "warn"); return end
+    Cut.framesKeep(ok)
+    for _, dir in ipairs(ok) do
+        local s = Cut.eset()[dir]
+        local a, b = math.min(s.start, s.stop), math.max(s.start, s.stop)
+        local list, n = {}, Cut.fr.make
+        for i = 1, n do
+            local k = 1 - i / n
+            list[i] = { id = Cut.eid(dir), t = a + (b - a) * (1 - k * k), n = 1 }
+        end
+        s.frames, s.framesOn = list, true
+        F.cutterTrackFor(Cut.eid(dir))
+    end
+    Cut.fr.sel = nil
+    Cut.paintFrames()
+    F.notify(table.concat(ok, ", ") .. (#ok == 1 and " is" or " are") .. " in frames now"
+        .. (#not_ > 0 and (" — no START and STOP yet: " .. table.concat(not_, ", ")) or ""), "success")
+end
+
+function Cut.framesClear()
+    local l, s = Cut.frameList()
+    if #l == 0 then return end
+    Cut.framesKeep({ Cut.selDir })
+    s.frames, s.framesOn = {}, false
+    Cut.fr.sel = nil
+    Cut.paintFrames()
+end
+
+function Cut.framesToggle()
+    local l, s = Cut.frameList()
+    if #l == 0 then F.notify("Add some frames first", "warn"); return end
+    s.framesOn = not s.framesOn
+    Cut.paintFrames()
+end
+
+-- A note got a new animation: it plays that, not the frames of its old one.
+-- They're kept, and FRAMES: ON brings them back.
+function Cut.framesOff(s, dir)
+    if not F.cutFrames(s) then return end
+    s.framesOn = false
+    F.notify(dir .. " plays its new animation. Its frames are off, not gone: FRAMES: ON brings them back", "info")
+end
+
+-- what the buttons under the frames do to the one you picked
+function Cut.frameEdit(what)
+    local R = Cut.fr
+    local l = Cut.frameList()
+    local i = R.sel
+    local f = i and l[i]
+    if not f then F.notify("Click one of the frames first", "warn"); return end
+    if what == "BACK" or what == "ON" then
+        local j = i + (what == "BACK" and -1 or 1)
+        if not l[j] then return end
+        l[i], l[j] = l[j], l[i]
+        R.sel = j
+    elseif what == "HOLD" then
+        f.n = ({ [1] = 2, [2] = 3, [3] = 4, [4] = 6, [6] = 8 })[f.n or 1] or 1
+    elseif what == "SET" then
+        if Cut.length <= 0 then F.notify("Load an animation first", "warn"); return end
+        l[i] = { id = Cut.editId, t = Cut.playhead, n = f.n }
+        F.cutterTrackFor(Cut.editId)
+    elseif what == "DELETE" then
+        Cut.framesKeep({ Cut.selDir })
+        table.remove(l, i)
+        R.sel = l[i] and i or (#l > 0 and #l or nil)
+    end
+    Cut.paintFrames()
+end
+
+-- ---------- the preview ----------
+-- Look through another animation without giving it to the note.
+function Cut.look(id, at)
+    if not id or id == "" then F.notify("Enter an animation ID", "warn"); return end
+    Cut.setPlaying(false)
+    if id == Cut.editId and Cut.track and Cut.length > 0 then
+        Cut.seek(at or Cut.playhead)
+        Cut.paintFrames()
+        return
+    end
+    Cut.editId = id
+    Cut.loadAnim(id, at)
+    Cut.drawSlices()
+end
+
+-- the next of your saved animations that plays in this game
+function Cut.lookSaved()
+    local R, n = Cut.fr, #Lib.anims
+    if n == 0 then F.notify("Nothing saved yet: ★ an animation in the COPY tab, or SAVE PREVIEW below", "warn"); return end
+    for k = 0, n - 1 do
+        local i = (R.savedAt + k) % n + 1
+        local e = Lib.anims[i]
+        if Lib.animHere[e.id] ~= false then
+            R.savedAt = i
+            Cut.look(e.id)
+            return
+        end
+    end
+    F.notify("None of your saved animations play in this game", "warn")
+end
+
+-- a frame of another animation is on the preview: take it off
+function Cut.rigOff()
+    local cur = Cut.fr.cur
+    Cut.fr.cur = nil
+    if cur then pcall(function() cur:Stop(0) end) end
+end
+
+-- the preview on one frame, whichever animation it's from
+function Cut.frameView(f)
+    if f.id == Cut.editId and Cut.track then Cut.seek(f.t); return end
+    local R = Cut.fr
+    if not Cut.animator then return end
+    if R.rigFor ~= Cut.animator then R.rig, R.rigFor, R.cur = {}, Cut.animator, nil end
+    local tr = R.rig[f.id]
+    if not tr then
+        local ok, t = pcall(function()
+            local a = Instance.new("Animation")
+            a.AnimationId = "rbxassetid://" .. f.id
+            local t = Cut.animator:LoadAnimation(a)
+            t.Priority = Enum.AnimationPriority.Action
+            t.Looped = true
+            return t
+        end)
+        if not ok or not t then return end
+        tr = t
+        R.rig[f.id] = tr
+    end
+    if R.cur ~= tr then Cut.rigOff() end
+    R.cur = tr
+    if Cut.track then pcall(function() Cut.track:Stop(0) end) end
+    if not tr.IsPlaying then tr:Play(0) end
+    tr:AdjustSpeed(0)
+    tr.TimePosition = math.clamp(f.t, 0, math.max(tr.Length - 0.001, 0))
+end
+
+function Cut.framesPlay(on)
+    local R = Cut.fr
+    if on then
+        if #Cut.frameList() == 0 then F.notify("Add some frames first", "warn"); return end
+        Cut.setPlaying(false)
+        R.t0 = os.clock()
+    elseif R.cur then
+        Cut.seek(Cut.playhead)      -- back to the animation on the timeline
+    end
+    R.playing, R.shown = on, nil
+    Cut.paintFrames()
+end
+
+-- every frame while PLAY FRAMES is on: through them, a moment on the pose, again
+function Cut.framesStep()
+    local R = Cut.fr
+    local l = Cut.frameList()
+    if #l == 0 then Cut.framesPlay(false); return end
+    local tick = 1 / math.clamp(R.fps, 1, 60)
+    local t = os.clock() - R.t0
+    if t > F.frameTicks(l) * tick + 0.6 then R.t0 = os.clock(); t = 0 end
+    local i = F.frameAt(l, t, tick)
+    if i ~= R.shown then
+        R.shown = i
+        Cut.frameView(l[i])
+        Cut.paintChips()
+    end
+end
+
+-- ---------- drawing ----------
+function Cut.paintChips()
+    local R = Cut.fr
+    local C = Color3.fromRGB
+    local l = Cut.frameList()
+    local own = Cut.eid(Cut.selDir)
+    for i, chip in ipairs(R.ui.chips) do
+        local f = l[i]
+        chip.Visible = f ~= nil
+        if f then
+            chip.Text = i .. ((f.n or 1) > 1 and (" ×" .. f.n) or "") .. "\n" .. string.format("%.2f", f.t)
+            local lit = (R.playing and R.shown == i) or (not R.playing and R.sel == i)
+            chip.BackgroundColor3 = lit and C(255,160,40) or (f.id ~= own and C(95,60,150)) or C(45,40,60)
+        end
+    end
+end
+
+function Cut.paintFrames()
+    local R = Cut.fr
+    local ui = R.ui
+    if not ui or not ui.info.Parent then return end
+    local C = Color3.fromRGB
+    local dir = Cut.selDir
+    local name = (Cut.editAlt and "ALT " or "") .. dir
+    if R.selFor ~= name then
+        R.selFor, R.sel, R.playing = name, nil, false
+        if R.cur then Cut.seek(Cut.playhead) end      -- a frame of the last note's is still up
+    end
+    local l, s = Cut.frameList()
+    if R.sel and not l[R.sel] then R.sel = nil end
+    local on = F.cutFrames(s) ~= nil
+
+    ui.title.Text = "FRAMES — " .. name
+    ui.on.Text = on and "FRAMES: ON" or "FRAMES: OFF"
+    ui.on.BackgroundColor3 = on and C(255,160,40) or C(35,35,55)
+    ui.play.Text = R.playing and "STOP" or "PLAY FRAMES"
+    ui.play.BackgroundColor3 = R.playing and C(255,160,40) or C(70,120,255)
+    if #l == 0 then
+        ui.info.Text = "No frames yet, so " .. name .. " plays its slice."
+    else
+        local _, before = F.frameTicks(l)
+        ui.info.Text = string.format("%d frame%s, on the pose after %.2fs%s", #l, #l == 1 and "" or "s",
+            before / math.clamp(R.fps, 1, 60),
+            (not on and " · off, it plays its slice") or (not cutterEnabled and " · turn the CUTTER ON to use them") or "")
+    end
+    ui.hold.Text = "HOLD ×" .. (R.sel and (l[R.sel].n or 1) or 1)
+    Cut.paintChips()
+
+    -- whose animation is in the preview
+    if Cut.editId == Cut.eid(dir) then
+        ui.from.Text = "In the preview: " .. name .. "'s own animation"
+    else
+        local e = Lib.animFind(Cut.editId)
+        ui.from.Text = "In the preview: " .. (e and e.name or Cut.editId) .. " · click " .. dir .. " above to go back"
+    end
+
+    -- where they are on the timeline
+    local row = table.find(ARROW_ORDER, dir) or 1
+    for i, m in ipairs(ui.marks) do
+        local f = l[i]
+        local show = f ~= nil and f.id == Cut.editId and Cut.length > 0
+        m.Visible = show
+        if show then
+            m.Position = UDim2.new(math.clamp(f.t / Cut.length, 0, 1), -1, (row - 1) / 4, 0)
+            m.BackgroundTransparency = on and 0 or 0.6
+        end
+    end
+end
+
+-- the section under MARK START / MARK STOP; returns the y after it
+function Cut.buildFrames(pg, y)
+    local C = Color3.fromRGB
+    local R = Cut.fr
+    local ui = { chips = {}, marks = {} }
+    local function btn(text, x, dy, w, h, col, fn)
+        local b = F.makeBtn(pg, text, UDim2.new(0,x,0,y+dy), UDim2.new(0,w,0,h), col, nil, 9)
+        b.MouseButton1Click:Connect(fn)
+        return b
+    end
+    F.makeDivider(pg, y, THEMES[currentThemeName].accent)
+    ui.title = F.makeLabel(pg, "FRAMES", UDim2.new(0,8,0,y+6), UDim2.new(0,200,0,18),
+        C(255,80,180), Enum.TextXAlignment.Left, 11)
+    ui.title.Font = Enum.Font.GothamBold
+    F.regText(ui.title)
+    ui.on = btn("", 272, 4, 124, 22, C(35,35,55), Cut.framesToggle)
+    local help = F.makeLabel(pg, "Snappy like FNF: the note jumps from frame to frame, with nothing in between. Stop the timeline on a pose, + ADD FRAME, and again for the next one.",
+        UDim2.new(0,8,0,y+28), UDim2.new(1,-16,0,28), C(130,130,150), Enum.TextXAlignment.Left, 9)
+    help.TextWrapped = true
+
+    btn("+ ADD FRAME", 8, 62, 126, 28, C(60,190,120), Cut.frameAdd)
+    ui.play = btn("PLAY FRAMES", 140, 62, 126, 28, C(70,120,255), function() Cut.framesPlay(not R.playing) end)
+    btn("UNDO", 272, 62, 124, 28, C(45,40,60), Cut.framesUndo)
+    ui.info = F.makeLabel(pg, "", UDim2.new(0,8,0,y+94), UDim2.new(1,-16,0,16), C(235,235,245), Enum.TextXAlignment.Left, 9)
+
+    -- the frames themselves, in the order they play
+    for i = 1, R.MAX do
+        local n = i
+        local chip = btn("", 8 + ((i - 1) % 8) * 49, 114 + math.floor((i - 1) / 8) * 38, 45, 34, C(45,40,60), function()
+            local f = Cut.frameList()[n]
+            if not f then return end
+            Cut.setPlaying(false)
+            R.sel = n
+            Cut.look(f.id, f.t)
+            Cut.paintFrames()
+        end)
+        chip.Visible = false
+        ui.chips[i] = chip
+        local m = Instance.new("Frame")
+        m.Size = UDim2.new(0,3,0.25,0)
+        m.BackgroundColor3 = C(255,235,90); m.BorderSizePixel = 0
+        m.ZIndex = 4; m.Visible = false; m.Parent = Cut.bar
+        ui.marks[i] = m
+    end
+    btn("◀", 8, 192, 36, 24, C(45,40,60), function() Cut.frameEdit("BACK") end)
+    btn("▶", 48, 192, 36, 24, C(45,40,60), function() Cut.frameEdit("ON") end)
+    ui.hold = btn("HOLD ×1", 88, 192, 84, 24, C(45,40,60), function() Cut.frameEdit("HOLD") end)
+    btn("SET TO PLAYHEAD", 176, 192, 128, 24, C(45,40,60), function() Cut.frameEdit("SET") end)
+    btn("DELETE", 308, 192, 88, 24, C(120,40,40), function() Cut.frameEdit("DELETE") end)
+
+    F.makeLabel(pg, "FRAMES A SECOND (FNF: 24)", UDim2.new(0,8,0,y+226), UDim2.new(0,240,0,18),
+        C(160,160,160), Enum.TextXAlignment.Left, 10)
+    F.makeSlider(pg, UDim2.new(0,8,0,y+246), UDim2.new(1,-16,0,12), 4, 60, R.fps, function(v)
+        R.fps = math.clamp(math.floor(v + 0.5), 1, 60)
+        Cut.paintFrames()
+    end)
+    F.makeLabel(pg, "HOW MANY TO MAKE FROM THE SLICE", UDim2.new(0,8,0,y+266), UDim2.new(0,260,0,18),
+        C(160,160,160), Enum.TextXAlignment.Left, 10)
+    F.makeSlider(pg, UDim2.new(0,8,0,y+286), UDim2.new(1,-16,0,12), 1, 12, R.make, function(v)
+        R.make = math.clamp(math.floor(v + 0.5), 1, R.MAX)
+    end)
+    btn("MAKE FRAMES", 8, 306, 126, 28, C(255,160,40), function() Cut.framesMake({ Cut.selDir }) end)
+    btn("MAKE ALL 4", 140, 306, 126, 28, C(255,160,40), function() Cut.framesMake(ARROW_ORDER) end)
+    btn("CLEAR FRAMES", 272, 306, 124, 28, C(170,35,35), Cut.framesClear)
+
+    local loopB, sendB
+    local function sync()
+        loopB.Text = R.loop and "WHILE HELD: REPEAT" or "WHILE HELD: STAY"
+        loopB.BackgroundColor3 = R.loop and C(255,160,40) or C(35,35,55)
+        sendB.Text = R.resend and "SEND EACH FRAME: ON" or "SEND EACH FRAME: OFF"
+        sendB.BackgroundColor3 = R.resend and C(255,160,40) or C(35,35,55)
+    end
+    loopB = btn("", 8, 342, 190, 26, C(35,35,55), function() R.loop = not R.loop; sync() end)
+    sendB = btn("", 206, 342, 190, 26, C(35,35,55), function() R.resend = not R.resend; sync() end)
+    sync()
+    local note = F.makeLabel(pg, "REPEAT goes through them again and again while you hold the key. If other players don't see the jumps, turn SEND EACH FRAME on.",
+        UDim2.new(0,8,0,y+372), UDim2.new(1,-16,0,28), C(120,120,140), Enum.TextXAlignment.Left, 9)
+    note.TextWrapped = true
+
+    -- frames from another animation
+    local box = F.makeBox(pg, UDim2.new(0,8,0,y+406), UDim2.new(0,190,0,26), "take frames from another ID", "")
+    box.TextSize = 10
+    btn("LOAD", 204, 406, 60, 26, C(70,120,255), function()
+        box.Text = (box.Text:gsub("%D", ""))
+        Cut.look(box.Text)
+    end)
+    btn("NEXT SAVED ★", 268, 406, 128, 26, C(70,120,255), Cut.lookSaved)
+    ui.from = F.makeLabel(pg, "", UDim2.new(0,8,0,y+436), UDim2.new(1,-16,0,16), C(130,130,150), Enum.TextXAlignment.Left, 9)
+    ui.from.TextTruncate = Enum.TextTruncate.AtEnd
+
+    R.ui = ui
+    Cut.paintFrames()
+    return y + 460
 end
 
 function F.buildTab_Cutter(pages)
@@ -25432,6 +26048,7 @@ function F.buildTab_Cutter(pages)
         enBtn.Text = cutterEnabled and "CUTTER ON" or "CUTTER OFF"
         enBtn.BackgroundColor3 = cutterEnabled and THEMES[currentThemeName].accent or C(35,35,55)
         if cutterEnabled then F.cutterLoadTrack(); F.cutterWarm() else F.cutterStopSlice() end
+        Cut.paintFrames()
         F.notify(cutterEnabled and "Cutter on — notes play your slices" or "Cutter off — normal binds", "info")
     end)
 
@@ -25640,18 +26257,24 @@ function F.buildTab_Cutter(pages)
     local markStart = F.makeBtn(pg, "MARK START", UDim2.new(0,8,0,mY), UDim2.new(0,126,0,28), C(60,190,120), nil, 10)
     local markStop  = F.makeBtn(pg, "MARK STOP",  UDim2.new(0,140,0,mY), UDim2.new(0,126,0,28), C(200,70,70), nil, 10)
     local playSlice = F.makeBtn(pg, "PLAY SLICE", UDim2.new(0,272,0,mY), UDim2.new(0,124,0,28), C(70,120,255), nil, 10)
+    local function canMark()
+        if Cut.length <= 0 then F.notify("Load an animation first", "warn"); return false end
+        if Cut.editId == Cut.eid(Cut.selDir) then return true end
+        F.notify("That's another animation, for picking frames. Click " .. Cut.selDir .. " to go back to its own", "warn")
+        return false
+    end
     markStart.MouseButton1Click:Connect(function()
-        if Cut.length <= 0 then F.notify("Load an animation first", "warn"); return end
+        if not canMark() then return end
         Cut.eset()[Cut.selDir].start = Cut.playhead
         Cut.drawSlices()
     end)
     markStop.MouseButton1Click:Connect(function()
-        if Cut.length <= 0 then F.notify("Load an animation first", "warn"); return end
+        if not canMark() then return end
         Cut.eset()[Cut.selDir].stop = Cut.playhead
         Cut.drawSlices()
     end)
     playSlice.MouseButton1Click:Connect(function()
-        if Cut.length <= 0 then return end
+        if not canMark() then return end
         Cut.loopSlice = true
         loopBtn.Text = "LOOP: SLICE"; loopBtn.BackgroundColor3 = C(70,120,255)
         local s = Cut.eset()[Cut.selDir]
@@ -25660,7 +26283,7 @@ function F.buildTab_Cutter(pages)
     end)
 
     -- one card per note: its own animation ID, then its in/out times
-    local nY = mY + 38
+    local nY = Cut.buildFrames(pg, mY + 38)
     local CARD = 66
     Cut.startBoxes, Cut.stopBoxes, Cut.idBoxes = {}, {}, {}
     for i, dir in ipairs(ARROW_ORDER) do
@@ -25694,6 +26317,7 @@ function F.buildTab_Cutter(pages)
             if clean ~= "" then F.cutterTrackFor(clean) end
             -- typing an ID loads it straight into the preview
             if changed then
+                Cut.framesOff(set[d], d)
                 selectDir(d)
                 Cut.editDir(d, true)
             end
@@ -25796,6 +26420,7 @@ function F.buildTab_Cutter(pages)
         for n, dir in ipairs(users) do
             set[dir].start = (n - 1) * q
             set[dir].stop = n * q
+            set[dir].framesOn = false       -- it plays the new cut; its frames are kept
         end
         Cut.drawSlices()
         F.notify("Split across " .. #users .. " note" .. (#users == 1 and "" or "s"), "success")
@@ -26006,7 +26631,8 @@ function Cut.copySlices(src)
     local out = {}
     for _, k in ipairs(ARROW_ORDER) do
         local c = src[k] or {}
-        out[k] = { start = c.start or 0, stop = c.stop or 0, id = c.id or "" }
+        out[k] = { start = c.start or 0, stop = c.stop or 0, id = c.id or "",
+            frames = Cut.cleanFrames(c.frames), framesOn = c.framesOn == true }
     end
     return out
 end
@@ -26015,7 +26641,7 @@ function Cut.altUsed(a)
     if not a then return false end
     if (a.id or "") ~= "" then return true end
     for _, k in ipairs(ARROW_ORDER) do
-        if (a.slices[k].id or "") ~= "" then return true end
+        if (a.slices[k].id or "") ~= "" or F.cutFrames(a.slices[k]) then return true end
     end
     return false
 end
@@ -26026,12 +26652,14 @@ function Cut.snapshot(name)
 end
 
 function Cut.slotSummary(s)
-    local own = 0
+    local own, inFrames = 0, 0
     for _, k in ipairs(ARROW_ORDER) do
         if (s.slices[k].id or "") ~= "" then own = own + 1 end
+        if F.cutFrames(s.slices[k]) then inFrames = inFrames + 1 end
     end
     local txt
-    if own > 0 then txt = own .. (own == 1 and " own anim" or " own anims")
+    if inFrames > 0 then txt = inFrames .. " in frames"
+    elseif own > 0 then txt = own .. (own == 1 and " own anim" or " own anims")
     else txt = (s.id ~= "") and ("anim " .. s.id:sub(1, 6) .. "…") or "no anim" end
     if Cut.altUsed(s.alt) then txt = txt .. " +alt" end
     return txt
@@ -26039,10 +26667,9 @@ end
 
 function Cut.applySlot(s, defBox)
     cutterAnimId = s.id
-    for _, k in ipairs(ARROW_ORDER) do
-        local v = s.slices[k]
-        cutterSlices[k] = { start = v.start, stop = v.stop, id = v.id }
-    end
+    local mine = Cut.copySlices(s.slices)
+    for _, k in ipairs(ARROW_ORDER) do cutterSlices[k] = mine[k] end
+    Cut.fr.undo, Cut.fr.selFor = nil, nil      -- those were the other setup's
     -- an older slot has no ALT set: the one you have stays
     if s.alt then
         Cut.alt.id = s.alt.id
