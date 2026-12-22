@@ -33,6 +33,11 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.30.2
+      * FIGHT: the dash fight's settings are saved now. Another part of the
+        save had the same name and wrote over them, so its key, pose IDs,
+        sounds and sliders were back to normal every time you loaded.
+
     v7.30.1
       * CUTTER: playing fast no longer looks paused. With FAST TAPS off,
         every new note cut off the one before it, so with a slow REACH
@@ -759,7 +764,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.30.1"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.30.2"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -4288,7 +4293,7 @@ function Save.collect()
         fall = Fall.saveData(),
         float = Fly.floatSave(),
         scene = F.Scene.save(),
-        fight = F.Fight.save(),
+        dash = F.Fight.save(),        -- not "fight": that's the FIGHT MODE part further down
 
         air = Air.saveData(),
         flyTug = Fly.tugSave(),
@@ -4571,7 +4576,7 @@ function Save.apply(d, silentUi)
     sec("fall",    function() Fall.loadData(d.fall) end)
     sec("float",   function() Fly.floatLoad(d.float) end)
     sec("scene",   function() F.Scene.load(d.scene) end)
-    sec("fight",   function() F.Fight.load(d.fight) end)
+    sec("dash",    function() F.Fight.load(d.dash) end)
     sec("idle",    function()
         if type(d.idle) ~= "table" then return end
         Idle.id = type(d.idle.id) == "string" and d.idle.id:gsub("%D", "") or ""
