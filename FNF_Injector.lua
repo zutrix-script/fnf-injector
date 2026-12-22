@@ -33,6 +33,16 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.31.0
+      * NEW: your Beat Battle Singer emote is built into the script. Press
+        LOAD on its row at the top of CUTTER SLOTS and your four notes sing
+        with it; BACK puts your own setup back.
+        - It works in every game, for R15 bodies, with no ID to load. Where
+          a game can load the uploaded one, that plays instead and others
+          see it. Everywhere else only you do, and its row says which.
+        - It's used like any animation: slices, FRAMES, PLAY IT BACK, the
+          preview and the NPC that raps for you.
+
     v7.30.2
       * FIGHT: the dash fight's settings are saved now. Another part of the
         save had the same name and wrote over them, so its key, pose IDs,
@@ -764,7 +774,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.30.2"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.31.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1321,6 +1331,96 @@ function Cut.cleanFrames(list)
     end
     return out
 end
+
+-- ============================================================
+--  BUILT-IN ANIMATION — Beat Battle Singer
+--  Your own emote, kept in the script as data: how far every joint is
+--  turned (x, y, z in radians, then how far it's moved) in each of its
+--  poses. Where a game can load the uploaded one, that's what plays, since
+--  it's the only way other players see it. Everywhere else the joints are
+--  posed from this instead, on your screen only.
+-- ============================================================
+Cut.built = {
+    name = "Beat Battle Singer", id = "131323228598750", length = 2, fps = 30,
+    -- each note starts on its hit and settles into the pose
+    slices = {
+        LEFT  = { start = 0.10, stop = 0.17 },
+        DOWN  = { start = 0.60, stop = 0.67 },
+        UP    = { start = 1.10, stop = 1.17 },
+        RIGHT = { start = 1.57, stop = 1.64 },
+    },
+    face = { JawDrop = .25, RightLowerLipDepressor = .1313, JawRight = .04, MouthLeft = .0256, EyesLookUp = .1 },
+    joints = {
+        LowerTorso = "Root", UpperTorso = "Waist", Head = "Neck",
+        RightUpperArm = "RightShoulder", RightLowerArm = "RightElbow", RightHand = "RightWrist",
+        LeftUpperArm = "LeftShoulder", LeftLowerArm = "LeftElbow", LeftHand = "LeftWrist",
+        RightUpperLeg = "RightHip", RightLowerLeg = "RightKnee", RightFoot = "RightAnkle",
+        LeftUpperLeg = "LeftHip", LeftLowerLeg = "LeftKnee", LeftFoot = "LeftAnkle",
+    },
+    -- which pose it's in at each key frame
+    keys = { { 0, "RIGHT" }, { 3, "LEFThit" }, { 5, "LEFT" }, { 15, "LEFT" }, { 18, "DOWNhit" }, { 20, "DOWN" }, { 30, "DOWN" }, { 33, "UPhit" }, { 35, "UP" }, { 45, "UP" }, { 47, "RIGHThit" }, { 49, "RIGHT" }, { 60, "RIGHT" } },
+    poses = {
+        RIGHT = {
+            LowerTorso = {0, -.2443, .1745, -.2506, -.6238, .1497}, UpperTorso = {.0698, -.035, .2444}, Head = {-.1888, -.0836, -.2559},
+            RightUpperArm = {.6237, .515, .2066}, RightLowerArm = {.0894, 0, 0}, RightHand = {.1746, 0, 0},
+            LeftUpperArm = {-1.2851, -.7665, -.0073}, LeftLowerArm = {1.9605, 0, 0}, LeftHand = {0, 0, 0},
+            RightUpperLeg = {.9311, -.3156, .4991}, RightLowerLeg = {-.4934, 0, 0}, RightFoot = {-.3349, -.0917, -.192},
+            LeftUpperLeg = {1.1509, -.0277, -1.1234}, LeftLowerLeg = {-1.5146, 0, 0}, LeftFoot = {.5617, 0, .3021},
+        },
+        LEFThit = {
+            LowerTorso = {-.0698, -.5934, -.1396, .4, -.62, 0}, UpperTorso = {-.2512, -.3399, -.4504}, Head = {.3574, .0931, .3022},
+            RightUpperArm = {1.7135, .3199, .1548}, RightLowerArm = {.9074, -.1564, -.1449}, RightHand = {-.2354, .082, -.1863},
+            LeftUpperArm = {-1.6004, -.7987, -1.359, .0823, .1008, .5461}, LeftLowerArm = {1.0901, -.0065, -.0106}, LeftHand = {0, 0, 0},
+            RightUpperLeg = {1.4962, -.1258, .3935}, RightLowerLeg = {-1.2345, 0, 0}, RightFoot = {-.1251, 0, .1563},
+            LeftUpperLeg = {.1563, .7906, -.891}, LeftLowerLeg = {-.4822, 0, 0}, LeftFoot = {-.1285, -.0001, .9177},
+        },
+        LEFT = {
+            LowerTorso = {-.0698, -.5934, -.1396, .4, -.62, 0}, UpperTorso = {-.1395, -.2792, -.2444}, Head = {.2413, .0259, .1831},
+            RightUpperArm = {1.3906, .3556, .2018}, RightLowerArm = {.7095, -.1004, -.1394}, RightHand = {-.0767, .0513, -.1969},
+            LeftUpperArm = {-.9489, -1.0312, -.9259, -.0593, -.1611, .6313}, LeftLowerArm = {.7244, 0, -.0445}, LeftHand = {0, 0, 0},
+            RightUpperLeg = {1.4962, -.1258, .3935}, RightLowerLeg = {-1.2345, 0, 0}, RightFoot = {-.1251, 0, .1563},
+            LeftUpperLeg = {.1563, .7906, -.891}, LeftLowerLeg = {-.4822, 0, 0}, LeftFoot = {-.1285, -.0001, .9177},
+        },
+        DOWNhit = {
+            LowerTorso = {-.2443, -.4538, 0, .05, -1.08, .1}, UpperTorso = {-.5803, -.0571, .0566}, Head = {.2893, -.0363, -.1008},
+            RightUpperArm = {.6115, 1.0959, .8347}, RightLowerArm = {.882, -.0038, .0445}, RightHand = {.1746, 0, 0},
+            LeftUpperArm = {-.7139, -.8239, -.7191, .0079, .1596, .6597}, LeftLowerArm = {1.277, 0, .1907}, LeftHand = {0, 0, 0},
+            RightUpperLeg = {1.8777, .0811, .4563}, RightLowerLeg = {-1.2864, 0, 0}, RightFoot = {-.4261, 0, -.1294, -.001, -.0073, .0033},
+            LeftUpperLeg = {.731, -.3027, -1.3722}, LeftLowerLeg = {-1.634, 0, 0}, LeftFoot = {.0417, -.0001, 1.0502},
+        },
+        DOWN = {
+            LowerTorso = {-.2443, -.4538, 0, .05, -1.08, .1}, UpperTorso = {-.4537, -.1047, -.0349}, Head = {.4218, -.0301, -.0306},
+            RightUpperArm = {.7214, .9033, .7741}, RightLowerArm = {1.5046, 0, 0}, RightHand = {.1746, 0, 0},
+            LeftUpperArm = {-.8913, -.9938, -.9028, -.0411, .0969, .7075}, LeftLowerArm = {1.3017, -.0235, -.0088}, LeftHand = {0, 0, 0},
+            RightUpperLeg = {1.8604, .0726, .4576}, RightLowerLeg = {-1.2864, 0, 0}, RightFoot = {-.4261, -.0001, -.1294},
+            LeftUpperLeg = {.731, -.3027, -1.3722}, LeftLowerLeg = {-1.634, 0, 0}, LeftFoot = {.0417, -.0001, 1.0502},
+        },
+        UPhit = {
+            LowerTorso = {.2095, -.349, .1047, -.2212, -.088, .1872}, UpperTorso = {.2927, -.1278, .2198, -.0109, .0476, .0129}, Head = {-.3097, -.2129, -.2011},
+            RightUpperArm = {.9836, .4339, -.2153}, RightLowerArm = {.0166, 0, 0}, RightHand = {.5236, 0, 0},
+            LeftUpperArm = {-1.4379, -.7068, .2685}, LeftLowerArm = {2.182, 0, 0}, LeftHand = {0, 0, 0},
+            RightUpperLeg = {.4236, -.4215, .2959}, RightLowerLeg = {-.0486, 0, 0}, RightFoot = {-.4963, -.003, -.0372, -.0029, -.0661, .0429},
+            LeftUpperLeg = {.3263, .9499, -.6055}, LeftLowerLeg = {-.2155, 0, 0}, LeftFoot = {.3483, -.0001, .1443, .0155, -.1002, -.0364},
+        },
+        UP = {
+            LowerTorso = {.2095, -.349, .1047, -.2, -.3, .15}, UpperTorso = {.1377, -.1283, .158}, Head = {-.1365, -.1826, -.1499},
+            RightUpperArm = {.9834, .5353, -.0596}, RightLowerArm = {.0894, 0, 0}, RightHand = {.5236, 0, 0},
+            LeftUpperArm = {-1.3204, -.6434, .0101}, LeftLowerArm = {1.832, 0, 0}, LeftHand = {0, 0, 0},
+            RightUpperLeg = {.5176, -.3933, .3332}, RightLowerLeg = {-.0896, 0, 0}, RightFoot = {-.5758, 0, -.0373},
+            LeftUpperLeg = {.835, .5704, -.9663}, LeftLowerLeg = {-1.1411, 0, 0}, LeftFoot = {.3483, 0, .1443},
+        },
+        RIGHThit = {
+            LowerTorso = {0, -.2443, .1745, -.45, -.66, .1}, UpperTorso = {.0439, .0028, .2996}, Head = {-.2024, -.053, -.2865},
+            RightUpperArm = {.5404, .4981, .2671}, RightLowerArm = {.0894, 0, 0}, RightHand = {.1746, 0, 0},
+            LeftUpperArm = {-1.2766, -.7962, -.3399}, LeftLowerArm = {1.9913, 0, 0}, LeftHand = {0, 0, 0},
+            RightUpperLeg = {.8348, -.3632, .467}, RightLowerLeg = {-.0896, 0, 0}, RightFoot = {-.7753, 0, -.2125},
+            LeftUpperLeg = {1.1509, -.0277, -1.1234}, LeftLowerLeg = {-1.8042, 0, 0}, LeftFoot = {.5617, 0, .3021},
+        },
+    },
+    live = {},       -- the ones being posed from the data right now
+    plays = nil,     -- can this game load the uploaded one? nil = not known yet
+    asking = false, told = false, before = nil, conn = nil, stamp = nil, paint = nil,
+}
 
 -- ============================================================
 --  POSE HOLD STATE
@@ -14174,6 +14274,7 @@ function F.cleanupAll()
     faceDecal = nil; defaultFaceId = nil
     F.Face.clear()
     -- cutter tracks belonged to the animator that just went away
+    pcall(Cut.built.off, Cut.trackOwner)
     cutterTrack = nil
     Pose.cache = {}
     Pose.owner = nil
@@ -16161,7 +16262,7 @@ function Copy.npcTrack(id, looped)
     local ok, tr = pcall(function()
         local a = Instance.new("Animation")
         a.AnimationId = id:match("^%d+$") and ("rbxassetid://" .. id) or id
-        local t = N.animr:LoadAnimation(a)
+        local t = (id == Cut.built.id) and Cut.built.load(N.animr, id) or N.animr:LoadAnimation(a)
         t.Looped = looped and true or false
         return t
     end)
@@ -16637,6 +16738,292 @@ function F.rollBindingAnimId(row)
 end
 
 -- ============================================================
+--  BUILT-IN ANIMATION — playing it from the script
+--  Cut.built.track gives something that's used just like an animation
+--  track, so slices, holds, frames and PLAY IT BACK all work with it.
+-- ============================================================
+-- The joints it can pose on this body, or nil when it isn't an R15 one.
+function Cut.built.rig(animr)
+    local hum = animr and animr.Parent
+    local model = hum and hum.Parent
+    if not model or not model:FindFirstChild("UpperTorso") then return nil end
+    local out = {}
+    for part, name in pairs(Cut.built.joints) do
+        local p = model:FindFirstChild(part)
+        local j = (p and p:FindFirstChild(name)) or model:FindFirstChild(name, true)
+        if j and (j:IsA("Motor6D") or j:IsA("AnimationConstraint")) then
+            table.insert(out, { part = part, m = j })
+        end
+    end
+    if #out < 10 then return nil end
+    return out, model, hum
+end
+
+-- the two poses it's between t seconds in, and how far along
+function Cut.built.span(t)
+    local keys = Cut.built.keys
+    local f = math.clamp(t, 0, Cut.built.length) * Cut.built.fps
+    for i = 2, #keys do
+        local a, b = keys[i - 1], keys[i]
+        if f <= b[1] then return a[2], b[2], (f - a[1]) / (b[1] - a[1]) end
+    end
+    return keys[#keys][2], keys[#keys][2], 0
+end
+
+function Cut.built.track(animr, real)
+    local B = Cut.built
+    local joints, model, hum = B.rig(animr)
+    if not joints then return nil end
+    local T = {
+        builtIn = true, real = real, animr = animr, hum = hum, joints = joints,
+        Animation = real and real.Animation, Length = B.length, Looped = true, Priority = PRIORITY,
+        IsPlaying = false, TimePosition = 0, Speed = 1, WeightCurrent = 0, weightTo = 0, fadeRate = math.huge,
+        cf = {}, face = {},
+    }
+    -- a taller or shorter body moves that much more or less
+    local scale = 1
+    pcall(function() if hum.HipHeight > 0.1 then scale = math.clamp(hum.HipHeight / 2, 0.3, 4) end end)
+    for name, parts in pairs(B.poses) do
+        local p = {}
+        for part, v in pairs(parts) do
+            local turn = CFrame.Angles(v[1], v[2], v[3])
+            p[part] = v[4] and (CFrame.new(v[4] * scale, v[5] * scale, v[6] * scale) * turn) or turn
+        end
+        T.cf[name] = p
+    end
+    -- a preview in a window has no physics: there the joint itself is moved
+    local still = model:FindFirstAncestorWhichIsA("WorldModel") ~= nil
+    for _, j in ipairs(joints) do
+        if still and j.m:IsA("Motor6D") then j.c0 = j.m.C0 end
+    end
+    local head = model:FindFirstChild("Head")
+    local fc = head and head:FindFirstChildOfClass("FaceControls")
+    if fc then
+        T.fc = fc
+        for k, v in pairs(B.face) do table.insert(T.face, { k = k, v = v }) end
+    end
+
+    function T:fadeTo(w, fade)
+        self.weightTo = w
+        if (fade or 0.1) <= 0.001 then
+            self.WeightCurrent = w
+        else
+            self.fadeRate = math.max(math.abs(w - self.WeightCurrent), 0.001) / fade
+        end
+    end
+    function T:Play(fade, weight, speed)
+        self.fadeRate = 10
+        self.IsPlaying = true
+        self.TimePosition = 0
+        self.Speed = speed or 1
+        self:fadeTo(weight or 1, fade or 0.1)
+        if not table.find(B.live, self) then table.insert(B.live, self) end
+        B.start()
+    end
+    function T:Stop(fade)
+        if not self.IsPlaying and self.weightTo == 0 and (fade or 0.1) > 0.001 then return end
+        self.IsPlaying = false
+        self:fadeTo(0, fade or 0.1)
+        if self.WeightCurrent <= 0 then B.drop(self) end
+    end
+    function T:AdjustSpeed(v) self.Speed = v or 1 end
+    function T:AdjustWeight(w, fade) self:fadeTo(w or 1, fade or 0.1) end
+    function T:Destroy()
+        self:Stop(0)
+        if self.real then pcall(function() self.real:Destroy() end) end
+    end
+    return T
+end
+
+-- done with this one: its joints go back to what the game had them at
+function Cut.built.drop(T)
+    local i = table.find(Cut.built.live, T)
+    if i then table.remove(Cut.built.live, i) end
+    T.IsPlaying, T.WeightCurrent, T.weightTo = false, 0, 0
+    for _, j in ipairs(T.joints) do
+        pcall(function()
+            if j.c0 then
+                j.m.C0 = j.c0
+            elseif j.last and j.m.Transform == j.last then
+                j.m.Transform = j.base
+            end
+        end)
+        j.last, j.base = nil, nil
+    end
+    for _, f in ipairs(T.face) do
+        pcall(function() if f.last and T.fc[f.k] == f.last then T.fc[f.k] = f.base end end)
+        f.last, f.base = nil, nil
+    end
+end
+
+-- all of them, or only the ones on one body
+function Cut.built.off(animr)
+    local live = Cut.built.live
+    for i = #live, 1, -1 do
+        local T = live[i]
+        if T and (not animr or T.animr == animr) then Cut.built.drop(T) end
+    end
+end
+
+function Cut.built.pose(T)
+    local w = T.WeightCurrent
+    local a, b, k = Cut.built.span(T.TimePosition)
+    local from, to = T.cf[a], T.cf[b]
+    for _, j in ipairs(T.joints) do
+        local m, want = j.m, from[j.part]
+        if a ~= b then want = want:Lerp(to[j.part], k) end
+        if j.c0 then
+            m.Transform = CFrame.new()
+            m.C0 = j.c0 * ((w < 1) and CFrame.new():Lerp(want, w) or want)
+        else
+            -- the game's own animation, if it moved the joint since last time
+            local now = m.Transform
+            if now ~= j.last then j.base = now end
+            m.Transform = (w < 1) and j.base:Lerp(want, w) or want
+            j.last = m.Transform
+        end
+    end
+    for _, f in ipairs(T.face) do
+        local now = T.fc[f.k]
+        if now ~= f.last then f.base = now end
+        T.fc[f.k] = f.base + (f.v - f.base) * w
+        f.last = T.fc[f.k]
+    end
+end
+
+-- Once a frame, after the game's animations. ARMS calls it too, so its aim
+-- always goes on top; stamp makes sure it's only done once.
+function Cut.built.step(stamp, dt)
+    local B = Cut.built
+    if #B.live == 0 or stamp == B.stamp then return end
+    B.stamp = stamp
+    for i = #B.live, 1, -1 do
+        local T = B.live[i]
+        if not T.animr:IsDescendantOf(game) or (T.hum:IsA("Humanoid") and T.hum.Health <= 0) then
+            B.drop(T)
+        else
+            if T.IsPlaying then
+                local t = T.TimePosition + T.Speed * dt
+                if t >= T.Length or t < 0 then
+                    if T.Looped then t = t % T.Length
+                    else t = math.clamp(t, 0, T.Length); T:Stop(0.1) end
+                end
+                T.TimePosition = t
+            end
+            local d = T.weightTo - T.WeightCurrent
+            T.WeightCurrent = T.WeightCurrent + math.clamp(d, -T.fadeRate * dt, T.fadeRate * dt)
+            if not T.IsPlaying and T.WeightCurrent <= 0.001 then
+                B.drop(T)
+            elseif not pcall(B.pose, T) then
+                B.drop(T)          -- the body came apart
+            end
+        end
+    end
+end
+
+function Cut.built.start()
+    if Cut.built.conn then return end
+    Cut.built.conn = F.own(RunService.Stepped:Connect(function(t, dt) Cut.built.step(t, dt) end))
+end
+
+-- Does this game play the uploaded one? It has no length until it's loaded,
+-- and one that's blocked never gets one.
+function Cut.built.ask(real, animr)
+    local B = Cut.built
+    if B.asking or B.plays ~= nil then return end
+    B.asking = true
+    task.spawn(function()
+        local t0 = os.clock()
+        while F.alive and real.Length <= 0 and os.clock() - t0 < 8 do task.wait(0.1) end
+        B.asking = false
+        if real.Length > 0 then B.plays = true
+        elseif animr:IsDescendantOf(game) then B.plays = false end
+        if B.paint then pcall(B.paint) end
+    end)
+end
+
+-- Loads an animation for the cutter: the game's own track, or the built-in
+-- one while the game hasn't got it.
+function Cut.built.load(animr, id)
+    local B = Cut.built
+    local a = Instance.new("Animation")
+    a.AnimationId = "rbxassetid://" .. id
+    local real = animr:LoadAnimation(a)
+    if tostring(id) ~= B.id or B.plays then return real end
+    local T = B.track(animr, real)
+    if not T then return real end
+    B.ask(real, animr)
+    return T
+end
+
+-- The uploaded one has arrived: carry on with that, right where this one is.
+-- Only between presses: whatever is moving the old one still holds on to it.
+function Cut.built.swap(T)
+    local real = T.real
+    if not real or real.Length <= 0 then return T end
+    Cut.built.plays = true
+    if Cut.built.paint then pcall(Cut.built.paint) end
+    real.Priority, real.Looped = PRIORITY, true
+    if cutterTrack == T then cutterTrack = real end
+    if Hold.track == T then Hold.track = real end
+    if T.IsPlaying then
+        real:Play(0, 1, 0)
+        real:AdjustSpeed(0)
+        real.TimePosition = math.min(T.TimePosition, math.max(real.Length - 0.001, 0))
+    end
+    Cut.built.drop(T)
+    return real
+end
+
+-- LOAD: put it on your four notes, and remember what was there for BACK
+function Cut.built.use(defBox)
+    local B = Cut.built
+    local mine = cutterAnimId ~= B.id
+    for _, k in ipairs(ARROW_ORDER) do
+        if (cutterSlices[k].id or "") ~= "" or F.cutFrames(cutterSlices[k]) then mine = true end
+    end
+    if mine then B.before = Cut.snapshot("your own setup") end
+    Cut.applySlot({ name = B.name, id = B.id, slices = B.slices }, defBox)
+    if animator and not B.rig(animator) then
+        F.notify(B.name .. " needs an R15 body, and yours isn't one", "warn")
+    elseif not cutterEnabled then
+        F.notify("Turn the CUTTER ON to sing with it", "info")
+    end
+    if B.paint then B.paint() end
+end
+
+function Cut.built.back(defBox)
+    local B = Cut.built
+    if not B.before then F.notify("Nothing to go back to: LOAD keeps the setup you had", "warn"); return end
+    Cut.applySlot(B.before, defBox)
+    B.before = nil
+    if B.paint then B.paint() end
+end
+
+-- its row at the top of the CUTTER SLOTS
+function Cut.built.row(pg, ry, defBox)
+    local C, B = Color3.fromRGB, Cut.built
+    local name = F.makeLabel(pg, "★ " .. B.name, UDim2.new(0,8,0,ry), UDim2.new(0,146,0,26),
+        C(255,200,60), Enum.TextXAlignment.Left, 10)
+    name.Font = Enum.Font.GothamBold
+    local info = F.makeLabel(pg, "", UDim2.new(0,158,0,ry), UDim2.new(0,134,0,26),
+        C(130,130,150), Enum.TextXAlignment.Left, 9)
+    info.TextTruncate = Enum.TextTruncate.AtEnd
+    local loadB = F.makeBtn(pg, "LOAD", UDim2.new(0,296,0,ry), UDim2.new(0,56,0,26), C(70,120,255), nil, 9)
+    local backB = F.makeBtn(pg, "BACK", UDim2.new(0,356,0,ry), UDim2.new(0,40,0,26), C(35,35,55), nil, 9)
+    B.paint = function()
+        if not info.Parent then return end
+        info.Text = (B.plays and "others see it here")
+            or (B.plays == false and "only you see it here") or "built into the script"
+        info.TextColor3 = (B.plays and C(120,220,150)) or (B.plays == false and C(255,160,90)) or C(130,130,150)
+        backB.BackgroundColor3 = B.before and C(255,160,40) or C(35,35,55)
+    end
+    loadB.MouseButton1Click:Connect(function() B.use(defBox) end)
+    backB.MouseButton1Click:Connect(function() B.back(defBox) end)
+    B.paint()
+end
+
+-- ============================================================
 --  EMOTE CUTTER PLAYBACK
 -- ============================================================
 -- The animation a note actually plays: its own ID, or the default.
@@ -16765,7 +17152,8 @@ end
 
 -- One gameplay track per animation, cached, so jumping between notes that
 -- use different animations never reloads anything mid-song.
-function F.cutterTrackFor(id)
+-- press = a note is being pressed, so nothing is halfway through this one
+function F.cutterTrackFor(id, press)
     if not id or id == "" then return nil end
     -- the Animator we hold was thrown away while your body stayed (the game
     -- swapped it): pick up the one your character has now
@@ -16785,11 +17173,13 @@ function F.cutterTrackFor(id)
     end
 
     local t = Cut.tracks[id]
+    if type(t) == "table" and (press or not t.IsPlaying) then
+        t = Cut.built.swap(t)
+        Cut.tracks[id] = t
+    end
     if t then return t end
     local ok, res = pcall(function()
-        local a = Instance.new("Animation")
-        a.AnimationId = "rbxassetid://" .. id
-        local tr = animator:LoadAnimation(a)
+        local tr = Cut.built.load(animator, id)
         tr.Priority = PRIORITY
         tr.Looped = true
         return tr
@@ -17107,8 +17497,12 @@ function F.cutterPlaySlice(dir, slice, id)
     local frames = F.cutFrames(slice)
     local ready = frames and F.framesReady(frames)
     if ready and ready[1] then id = ready[1].id end      -- it starts on this one
-    local tr = F.cutterTrackFor(id)
+    local tr = F.cutterTrackFor(id, true)
     if not tr then return end
+    if type(tr) == "table" and Cut.built.plays == false and not Cut.built.told then
+        Cut.built.told = true
+        F.notify("This game can't load your uploaded " .. Cut.built.name .. ", so only you see it", "info")
+    end
 
     -- how fast you're tapping: the time since the last press
     local now = os.clock()
@@ -20985,7 +21379,10 @@ end
 function Arms.start()
     if not Arms.conn then
         -- Stepped runs after the animations are applied, so the turn lands on top
-        Arms.conn = F.own(RunService.Stepped:Connect(function(_, dt) pcall(Arms.step, dt) end))
+        Arms.conn = F.own(RunService.Stepped:Connect(function(t, dt)
+            pcall(Cut.built.step, t, dt)
+            pcall(Arms.step, dt)
+        end))
     end
     if not Arms.viewBound then
         Arms.viewBound = true
@@ -25581,9 +25978,7 @@ function Cut.loadAnim(id, at)
     Cut.rigOff()
     Cut.length, Cut.playhead = 0, 0          -- not known until it's here
     local ok, tr = pcall(function()
-        local a = Instance.new("Animation")
-        a.AnimationId = "rbxassetid://" .. id
-        local t = Cut.animator:LoadAnimation(a)
+        local t = Cut.built.load(Cut.animator, id)
         t.Priority = Enum.AnimationPriority.Action
         t.Looped = true
         return t
@@ -25852,9 +26247,7 @@ function Cut.frameView(f)
     local tr = R.rig[f.id]
     if not tr then
         local ok, t = pcall(function()
-            local a = Instance.new("Animation")
-            a.AnimationId = "rbxassetid://" .. f.id
-            local t = Cut.animator:LoadAnimation(a)
+            local t = Cut.built.load(Cut.animator, f.id)
             t.Priority = Enum.AnimationPriority.Action
             t.Looped = true
             return t
@@ -26734,6 +27127,8 @@ function Cut.buildSlots(pg, y, defBox)
     help.TextWrapped = true
 
     local ry = y + 58
+    Cut.built.row(pg, ry, defBox)
+    ry = ry + 32
     for i = 1, Lib.CUT_SLOTS do
         local slot = i
         local nameBox = F.makeBox(pg, UDim2.new(0,8,0,ry), UDim2.new(0,146,0,26), "slot " .. i,
@@ -26898,6 +27293,7 @@ end
 function Lib.animProbe(id)
     local anr = (Cut.animator and Cut.animator.Parent and Cut.animator) or (animator and animator.Parent and animator)
     if not anr then return nil, 0 end
+    if id == Cut.built.id and Cut.built.rig(anr) then return true, Cut.built.length end
     local okL, tr = pcall(function()
         local a = Instance.new("Animation")
         a.AnimationId = "rbxassetid://" .. id
@@ -32254,6 +32650,7 @@ function F.teardown()
     pcall(function() Hold.clear(false) end)
     pcall(function() for _, tr in pairs(Pose.cache) do tr:Stop(0.1) end end)
     pcall(function() for _, tr in pairs(Cut.tracks) do tr:Stop(0.1) end end)
+    pcall(Cut.built.off)
     pcall(function() if Result.winTrack then Result.winTrack:Stop(0.1) end end)
     pcall(function() if Result.sitTrack then Result.sitTrack:Stop(0.1) end end)
     pcall(F.cleanupAll)
