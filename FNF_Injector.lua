@@ -33,6 +33,15 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.30.1
+      * CUTTER: playing fast no longer looks paused. With FAST TAPS off,
+        every new note cut off the one before it, so with a slow REACH
+        TIME or few FRAMES A SECOND no pose was ever reached until you
+        slowed down. Now each one lands before your next tap, on or off.
+        The NPC that raps for you does the same.
+      * CUTTER: an animation that came back empty is loaded again while
+        you play fast too, not only once you hold a note.
+
     v7.30.0
       * NEW: FRAMES in the CUTTER tab, for snappy poses like FNF's own
         sprites. Pick the frames you want and the note jumps from one to
@@ -750,7 +759,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.30.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.30.1"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1236,6 +1245,7 @@ local Cut = {
     sliceGen = 0,        -- bumps on every press so stale watchers bow out
     quick    = true,     -- FAST TAPS: tap faster than reach and each slice lands sooner
     lastPress = 0,       -- when the last note was pressed
+    emptyAt  = {},       -- [animId] = since when a press has been waiting for it
     dir      = nil,      -- the note whose slice is playing now
     upGen    = 0,        -- the press you've let go of
     landedGen = 0,       -- the press whose slice has reached its pose
@@ -16337,6 +16347,9 @@ function Copy.npcPress(row, id, slice)
     N.backAt = nil
     N.presses = N.presses + 1
     N.fr = nil
+    local now = os.clock()
+    local limit = F.tapLimit(now - (N.lastPress or 0))
+    N.lastPress = now
     if N.simple or not id or id == "" then
         Copy.npcSimple(dir)
         return
@@ -16344,7 +16357,10 @@ function Copy.npcPress(row, id, slice)
     local frames = slice and F.cutFrames(slice)
     if frames and Copy.npcTrack(id, false) then
         N.freezeAt, N.freezeTo = nil, nil
-        N.fr = { list = frames, t0 = os.clock(), at = 0 }
+        local _, before = F.frameTicks(frames)
+        local tick = 1 / math.clamp(Cut.fr.fps, 1, 60)
+        if limit and before * tick > limit then tick = limit / before end
+        N.fr = { list = frames, t0 = now, at = 0, tick = tick }
         Copy.npcFrames(os.clock())
         return
     end
@@ -16367,7 +16383,7 @@ function Copy.npcPress(row, id, slice)
             tr:AdjustSpeed(0)
             tr.TimePosition = b
         else
-            local reach = math.max(Cut.reach or 0.1, 0.01)
+            local reach = math.max(math.min(Cut.reach or 0.1, limit or 1), 0.01)
             tr.TimePosition = a
             tr:AdjustSpeed((b - a) / reach)
             N.freezeAt, N.freezeTo = os.clock() + reach, b
@@ -16401,7 +16417,7 @@ end
 -- FRAMES: the NPC jumps through them like you do
 function Copy.npcFrames(now)
     local N, R = Copy.npc, Copy.npc.fr
-    local tick = 1 / math.clamp(Cut.fr.fps, 1, 60)
+    local tick = R.tick
     local again = Cut.fr.loop and #R.list > 1 and next(N.held) ~= nil
     if again and now - R.t0 >= F.frameTicks(R.list) * tick then R.t0 = now end
     local i = F.frameAt(R.list, now - R.t0, tick)
@@ -17066,6 +17082,18 @@ function F.cutterRun(track, slice, gen, reach)
     end)
 end
 
+-- The most seconds a note may take to reach its pose, going by the time
+-- since the last tap: past that the next tap cuts it off, and playing fast
+-- never shows a pose at all. nil when you're not tapping fast.
+-- FAST TAPS on: it lands early and shows for longer. Off: it keeps moving
+-- for most of the gap.
+function F.tapLimit(gap)
+    if Cut.quick then
+        return gap < 0.5 and math.max(0.025, gap * 0.45) or nil
+    end
+    return gap < 0.8 and math.max(0.025, gap * 0.75) or nil
+end
+
 function F.cutterPlaySlice(dir, slice, id)
     if not animator then return end
     if not slice then slice, id = F.cutterActive(dir) end
@@ -17102,27 +17130,29 @@ function F.cutterPlaySlice(dir, slice, id)
     Cut.sliceGen = Cut.sliceGen + 1
     local gen = Cut.sliceGen
 
-    -- FAST TAPS: tapping quicker than the reach time would cut each slice
-    -- off before it lands, so each one lands inside half the gap instead
-    local reach, limit = Cut.reach, nil
-    if Cut.quick and gap < 0.5 then
-        limit = math.max(0.025, gap * 0.45)
-        reach = math.min(reach, limit)
-    end
+    -- tapping quicker than the reach time: land before the next tap
+    local limit = F.tapLimit(gap)
+    local reach = math.min(Cut.reach, limit or Cut.reach)
 
     if tr.Length > 0 then
+        Cut.emptyAt[id] = nil
         if frames then F.cutterFrames(ready, gen, limit) else F.cutterRun(tr, slice, gen, reach) end
         return
     end
 
     -- not arrived yet (just after a reset, or a brand-new ID): start the
     -- moment it does, instead of playing an empty track that never moves
+    -- (tapping fast, no single press waits long enough to have it made again,
+    -- so the wait is also counted over every press of it)
     Cut.waitGen = gen
+    Cut.emptyAt[id] = Cut.emptyAt[id] or now
     task.spawn(function()
         local t0, remade = os.clock(), false
         while gen == Cut.sliceGen and tr.Length <= 0 and os.clock() - t0 < 3 do
-            if not remade and os.clock() - t0 > 1.2 and not tr.IsPlaying then
+            local t = os.clock()
+            if not remade and (t - t0 > 1.2 or t - (Cut.emptyAt[id] or t) > 5) and not tr.IsPlaying then
                 remade = true
+                Cut.emptyAt[id] = t
                 local fresh = F.cutterRemake(id)
                 if fresh then tr = fresh; cutterTrack = fresh end
             end
@@ -26549,7 +26579,7 @@ function F.buildTab_Cutter(pages)
         qtBtn.Text = Cut.quick and "FAST TAPS: ON" or "FAST TAPS: OFF"
         qtBtn.BackgroundColor3 = Cut.quick and C(255,160,40) or C(35,35,55)
     end)
-    local qtNote = F.makeLabel(pg, "Tap faster than the reach time and each slice lands sooner, so every tap shows its pose.",
+    local qtNote = F.makeLabel(pg, "When you tap fast: ON lands each pose early, OFF lands it just before your next tap.",
         UDim2.new(0,142,0,rY+120), UDim2.new(1,-150,0,26), C(120,120,140), Enum.TextXAlignment.Left, 9)
     qtNote.TextWrapped = true
 
