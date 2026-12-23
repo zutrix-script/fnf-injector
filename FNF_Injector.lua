@@ -33,6 +33,19 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.32.0
+      * NEW: sing with emotes you own, so other players can see it. Pick one
+        under YOUR EMOTES in the CUTTER SLOTS and press USE: it goes on your
+        four notes. BACK puts your own setup back.
+        - An emote called Beat Battle Singer gets its own four poses, and
+          its row then plays it wherever emotes work.
+        - Your notes find their emotes again by themselves when you join a
+          game or start the script: just stand still for a moment.
+      * NEW: SEND POSES. A pose that's held by pausing its animation can look
+        stopped to everyone else. Now it's played again standing still, so
+        it's sent to them. EMOTES does it for emotes, ALL for every
+        animation in the cutter.
+
     v7.31.0
       * NEW: your Beat Battle Singer emote is built into the script. Press
         LOAD on its row at the top of CUTTER SLOTS and your four notes sing
@@ -774,7 +787,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.31.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.32.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1419,7 +1432,23 @@ Cut.built = {
     },
     live = {},       -- the ones being posed from the data right now
     plays = nil,     -- can this game load the uploaded one? nil = not known yet
-    asking = false, told = false, before = nil, conn = nil, stamp = nil, paint = nil,
+    asking = false, askGen = 0, told = false, conn = nil, stamp = nil, paint = nil,
+    before = nil, put = nil,       -- your own setup for BACK, and the emote USE put on the notes
+}
+
+-- ============================================================
+--  YOUR EMOTES — singing with ones you own
+--  Other players only see an animation the game can load. Emotes on your
+--  avatar load wherever a game lets players use them, so the cutter can use
+--  one like any other animation.
+-- ============================================================
+Cut.emote = {
+    list = {}, at = 1,       -- the emotes on your avatar { name, id }, and which one the row shows
+    anims = {},              -- the animation behind each one, by the emote's ID (known once it has played)
+    bad = {},                -- ones this game wouldn't play
+    send = "EMOTES",         -- SEND POSES: "EMOTES", "ALL" or "OFF"
+    WEIGHT = 10,             -- how strongly a sent pose covers the idle on other people's screens
+    busy = false, turn = 0, idle = nil, paint = nil,
 }
 
 -- ============================================================
@@ -4287,7 +4316,8 @@ function Save.collect()
                            returnPause = Cut.returnPause, returnTime = Cut.returnTime,
                            holdAfterReturn = Cut.holdAfterReturn, quick = Cut.quick,
                            frameFps = Cut.fr.fps, frameMake = Cut.fr.make,
-                           frameLoop = Cut.fr.loop, frameSend = Cut.fr.resend },
+                           frameLoop = Cut.fr.loop, frameSend = Cut.fr.resend,
+                           send = Cut.emote.send },
         cutter = { id = cutterAnimId, slices = {
             LEFT = cutterSlices.LEFT, DOWN = cutterSlices.DOWN,
             UP = cutterSlices.UP, RIGHT = cutterSlices.RIGHT } },
@@ -4597,6 +4627,8 @@ function Save.apply(d, silentUi)
             Cut.fr.make = math.clamp(math.floor(num(d.cutterResponse.frameMake, Cut.fr.make)), 1, Cut.fr.MAX)
             if type(d.cutterResponse.frameLoop) == "boolean" then Cut.fr.loop = d.cutterResponse.frameLoop end
             if type(d.cutterResponse.frameSend) == "boolean" then Cut.fr.resend = d.cutterResponse.frameSend end
+            local send = d.cutterResponse.send
+            if send == "EMOTES" or send == "ALL" or send == "OFF" then Cut.emote.send = send end
         end
         if type(d.cutter) == "table" then
             -- an empty saved id keeps the default instead of wiping it
@@ -16262,7 +16294,7 @@ function Copy.npcTrack(id, looped)
     local ok, tr = pcall(function()
         local a = Instance.new("Animation")
         a.AnimationId = id:match("^%d+$") and ("rbxassetid://" .. id) or id
-        local t = (id == Cut.built.id) and Cut.built.load(N.animr, id) or N.animr:LoadAnimation(a)
+        local t = (id == Cut.built.id or Cut.emote.anims[id]) and Cut.built.load(N.animr, id) or N.animr:LoadAnimation(a)
         t.Looped = looped and true or false
         return t
     end)
@@ -16931,10 +16963,12 @@ end
 function Cut.built.ask(real, animr)
     local B = Cut.built
     if B.asking or B.plays ~= nil then return end
-    B.asking = true
+    B.asking, B.askGen = true, B.askGen + 1
+    local my = B.askGen
     task.spawn(function()
         local t0 = os.clock()
-        while F.alive and real.Length <= 0 and os.clock() - t0 < 8 do task.wait(0.1) end
+        while F.alive and my == B.askGen and real.Length <= 0 and os.clock() - t0 < 8 do task.wait(0.1) end
+        if my ~= B.askGen then return end      -- it's being asked about something newer
         B.asking = false
         if real.Length > 0 then B.plays = true
         elseif animr:IsDescendantOf(game) then B.plays = false end
@@ -16946,8 +16980,11 @@ end
 -- one while the game hasn't got it.
 function Cut.built.load(animr, id)
     local B = Cut.built
-    local a = Instance.new("Animation")
-    a.AnimationId = "rbxassetid://" .. id
+    local a = Cut.emote.anim(tostring(id))       -- one of your emotes
+    if not a then
+        a = Instance.new("Animation")
+        a.AnimationId = "rbxassetid://" .. id
+    end
     local real = animr:LoadAnimation(a)
     if tostring(id) ~= B.id or B.plays then return real end
     local T = B.track(animr, real)
@@ -16967,22 +17004,26 @@ function Cut.built.swap(T)
     if cutterTrack == T then cutterTrack = real end
     if Hold.track == T then Hold.track = real end
     if T.IsPlaying then
-        real:Play(0, 1, 0)
-        real:AdjustSpeed(0)
-        real.TimePosition = math.min(T.TimePosition, math.max(real.Length - 0.001, 0))
+        Cut.emote.pin(real, math.min(T.TimePosition, math.max(real.Length - 0.001, 0)))
     end
     Cut.built.drop(T)
     return real
 end
 
--- LOAD: put it on your four notes, and remember what was there for BACK
-function Cut.built.use(defBox)
+-- remember your own setup for BACK, unless it's one that LOAD or USE put there
+function Cut.built.keep()
     local B = Cut.built
-    local mine = cutterAnimId ~= B.id
+    local mine = cutterAnimId ~= B.id and cutterAnimId ~= B.put
     for _, k in ipairs(ARROW_ORDER) do
         if (cutterSlices[k].id or "") ~= "" or F.cutFrames(cutterSlices[k]) then mine = true end
     end
     if mine then B.before = Cut.snapshot("your own setup") end
+end
+
+-- LOAD: put it on your four notes, and remember what was there for BACK
+function Cut.built.use(defBox)
+    local B = Cut.built
+    B.keep()
     Cut.applySlot({ name = B.name, id = B.id, slices = B.slices }, defBox)
     if animator and not B.rig(animator) then
         F.notify(B.name .. " needs an R15 body, and yours isn't one", "warn")
@@ -16996,7 +17037,7 @@ function Cut.built.back(defBox)
     local B = Cut.built
     if not B.before then F.notify("Nothing to go back to: LOAD keeps the setup you had", "warn"); return end
     Cut.applySlot(B.before, defBox)
-    B.before = nil
+    B.before, B.put = nil, nil
     if B.paint then B.paint() end
 end
 
@@ -17021,6 +17062,317 @@ function Cut.built.row(pg, ry, defBox)
     loadB.MouseButton1Click:Connect(function() B.use(defBox) end)
     backB.MouseButton1Click:Connect(function() B.back(defBox) end)
     B.paint()
+end
+
+-- ============================================================
+--  YOUR EMOTES — finding them and playing them on the notes
+-- ============================================================
+-- the emotes on your avatar: the equipped ones first, in their order
+function Cut.emote.scan()
+    local E = Cut.emote
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    local desc = hum and hum:FindFirstChildOfClass("HumanoidDescription")
+    if hum and not desc then pcall(function() desc = hum:GetAppliedDescription() end) end
+    local all, order, had = {}, {}, {}
+    if desc then
+        pcall(function() all = desc:GetEmotes() end)
+        pcall(function()
+            for _, e in ipairs(desc:GetEquippedEmotes()) do
+                local name = (type(e) == "table") and e.Name or e
+                if name and not had[name] then had[name] = true; table.insert(order, name) end
+            end
+        end)
+    end
+    local rest = {}
+    for name in pairs(all) do
+        if not had[name] then table.insert(rest, name) end
+    end
+    table.sort(rest)
+    for _, name in ipairs(rest) do table.insert(order, name) end
+    local now = E.list[E.at]
+    E.list, E.at = {}, 1
+    for _, name in ipairs(order) do
+        local ids = all[name]
+        local id = tostring((type(ids) == "table") and ids[1] or ids or ""):gsub("%D", "")
+        if id ~= "" then
+            table.insert(E.list, { name = name, id = id })
+            if now and now.id == id then E.at = #E.list end
+        end
+    end
+    if E.paint then pcall(E.paint) end
+    return #E.list
+end
+
+-- is this emote the Beat Battle Singer?
+function Cut.emote.isBuilt(e)
+    local a = Cut.emote.anims[e.id]
+    return e.name:lower() == Cut.built.name:lower()
+        or (a ~= nil and tostring(a.AnimationId):find(Cut.built.id, 1, true) ~= nil)
+end
+
+-- what LoadAnimation needs for one of your emotes, or nil
+function Cut.emote.anim(id)
+    local E = Cut.emote
+    if id == Cut.built.id then
+        for _, e in ipairs(E.list) do
+            if E.anims[e.id] and E.isBuilt(e) then return E.anims[e.id] end
+        end
+        return nil
+    end
+    return E.anims[id]
+end
+
+-- Does this track have its poses sent? A track that's paused on a pose can
+-- look stopped to everyone else, so instead it's played again, standing still.
+function Cut.emote.sends(track)
+    local E = Cut.emote
+    if type(track) == "table" or E.send == "OFF" then return false end
+    if E.send == "ALL" then return true end
+    local a = track.Animation
+    if not a then return false end
+    for _, b in pairs(E.anims) do
+        if a == b then return true end
+    end
+    return tostring(a.AnimationId):find(Cut.built.id, 1, true) ~= nil
+end
+
+-- put a track on one spot and keep it there
+function Cut.emote.pin(track, t)
+    if Cut.emote.sends(track) then
+        track:Play(0, Cut.emote.WEIGHT, 0)
+    else
+        if not track.IsPlaying then track:Play(0, 1, 0) end
+        track:AdjustSpeed(0)
+    end
+    track.TimePosition = t
+end
+
+-- An emote's own ID isn't its animation. Roblox hands the animation over when
+-- the emote plays, so it's played once and stopped the moment it starts.
+-- Returns true, or false, why, and whether trying again later can help.
+function Cut.emote.fetch(e)
+    local E = Cut.emote
+    if E.anims[e.id] then return true end
+    if E.busy then return false, "Still getting an emote: try again in a moment", true end
+    local me, anr = character, animator
+    local hum = me and me:FindFirstChildOfClass("Humanoid")
+    if not hum or not anr then return false, "Your character isn't ready yet", true end
+    if hum.RigType ~= Enum.HumanoidRigType.R15 then
+        return false, "Emotes need an R15 body, and yours isn't one", false
+    end
+    local still = hum.MoveDirection.Magnitude < 0.05 and hum.FloorMaterial ~= Enum.Material.Air
+    if not still or (cutterTrack and cutterTrack.IsPlaying) then
+        return false, "Stand still on the ground, let go of your notes, then press USE", true
+    end
+    E.busy = true
+
+    -- the idle that's playing now: the emote takes its place, so it's put back after
+    local was
+    pcall(function()
+        for _, t in ipairs(anr:GetPlayingAnimationTracks()) do
+            if t.Looped and t.Animation and t.Animation:IsDescendantOf(me) then
+                was = { a = t.Animation, p = t.Priority }
+            end
+        end
+    end)
+    local got, done, played, err
+    local conn = anr.AnimationPlayed:Connect(function(t)
+        local a = t.Animation
+        if got or not a or a:IsDescendantOf(me) then return end
+        for _, mine in pairs(Cut.tracks) do
+            if mine.Animation == a then return end
+        end
+        got = a
+        pcall(function() t:Stop(0) end)
+    end)
+    task.spawn(function()
+        local ok, r = pcall(function() return hum:PlayEmoteAsync(e.name) end)
+        if not ok then ok, r = pcall(function() return hum:PlayEmote(e.name) end) end
+        played = ok and r
+        if not ok then err = tostring(r) end
+        done = os.clock()
+    end)
+    local t0 = os.clock()
+    while F.alive and character == me and not got and os.clock() - t0 < 6
+        and not (done and os.clock() - done > 0.3) do
+        task.wait()
+    end
+    conn:Disconnect()
+    E.busy = false
+    if character ~= me then return false, "You respawned: try again", true end
+    if not got then
+        if err then
+            F.log("emote " .. e.name .. ": " .. err)
+            return false, "This game won't play your emote " .. e.name, false
+        elseif not done then
+            return false, e.name .. " is taking too long to load", true
+        elseif not played then
+            return false, "Stand still on the ground, then press USE", true
+        end
+        return false, "This game has its own animation script, so it won't play emotes", false
+    end
+    E.anims[e.id] = got
+    if was then E.idleBack(anr, me, was) end
+
+    -- anything that was waiting for it loads it now
+    local id = E.isBuilt(e) and Cut.built.id or e.id
+    if id == Cut.built.id then
+        Cut.built.plays, Cut.built.asking, Cut.built.told = nil, false, false
+        Cut.built.askGen = Cut.built.askGen + 1
+    end
+    if Cut.tracks[id] then F.cutterRemake(id) else F.cutterTrackFor(id) end
+    if Cut.wm and Cut.editId == id then pcall(Cut.loadAnim, id, Cut.playhead) end
+    if E.paint then pcall(E.paint) end
+    return true
+end
+
+-- The game's animation script thinks the emote is still going, so it won't
+-- start your idle again until you walk. This one stands in until then.
+function Cut.emote.idleBack(anr, me, was)
+    local E = Cut.emote
+    if E.idle and E.idle.IsPlaying then return end
+    local ok, t = pcall(function()
+        local tr = anr:LoadAnimation(was.a)
+        tr.Priority, tr.Looped = was.p, true
+        tr:Play(0.1)
+        return tr
+    end)
+    if not ok or not t then return end
+    E.idle = t
+    local conn
+    conn = F.own(anr.AnimationPlayed:Connect(function(o)
+        if o == t or not o.Animation or not o.Animation:IsDescendantOf(me) then return end
+        conn:Disconnect()
+        if E.idle == t then E.idle = nil end
+        pcall(function() t:Stop(0.1) end)
+    end))
+end
+
+-- the first emote your notes use that hasn't been fetched yet
+function Cut.emote.missing()
+    local E, used = Cut.emote, {}
+    for _, alt in ipairs({ false, true }) do
+        for _, dir in ipairs(ARROW_ORDER) do
+            used[F.cutIdIn(alt, dir)] = true
+            for _, f in ipairs(F.cutFrames(F.cutSet(alt)[dir]) or {}) do used[f.id] = true end
+        end
+    end
+    for _, e in ipairs(E.list) do
+        if not E.anims[e.id] and not E.bad[e.id]
+            and (used[e.id] or (used[Cut.built.id] and E.isBuilt(e))) then
+            return e
+        end
+    end
+    return nil
+end
+
+-- With the cutter on, the emotes your notes use are fetched by themselves the
+-- first time you stand still: after you start the script or join a game.
+function Cut.emote.auto()
+    local E = Cut.emote
+    E.turn = E.turn + 1
+    local my = E.turn
+    if not cutterEnabled then return end
+    E.scan()
+    if not E.missing() then return end
+    task.spawn(function()
+        local t0 = os.clock()
+        while F.alive and E.turn == my and cutterEnabled and os.clock() - t0 < 90 do
+            local e = E.missing()
+            if not e then return end
+            local ok, why, again = E.fetch(e)
+            if not ok and not again then
+                E.bad[e.id] = true
+                F.notify(why, "warn")
+            end
+            task.wait(0.5)
+        end
+    end)
+end
+
+-- USE: the emote in the row goes on your four notes
+function Cut.emote.use(defBox)
+    local E = Cut.emote
+    if #E.list == 0 then E.scan() end
+    local e = E.list[E.at]
+    if not e then
+        F.notify("No emotes found. Equip one on your avatar and rejoin; some games turn emotes off", "warn")
+        return
+    end
+    task.spawn(function()
+        E.turn = E.turn + 1            -- the by-itself one steps aside
+        local ok, why = E.fetch(e)
+        if not ok then F.notify(why, "warn"); return end
+        E.bad[e.id] = nil
+        if E.isBuilt(e) then Cut.built.use(defBox); return end
+        local tr = F.cutterTrackFor(e.id)
+        local t0 = os.clock()
+        while tr and tr.Length <= 0 and os.clock() - t0 < 5 do task.wait(0.1) end
+        if not tr or tr.Length <= 0 then
+            F.notify("This game couldn't load the animation of " .. e.name, "warn")
+            return
+        end
+        -- four spots, evenly spread through it
+        local s = {}
+        for i, dir in ipairs(ARROW_ORDER) do
+            local t = tr.Length * (i - 0.5) / 4
+            s[dir] = { start = math.max(0, t - 0.07), stop = t }
+        end
+        Cut.built.keep()
+        Cut.built.put = e.id
+        Cut.applySlot({ name = e.name, id = e.id, slices = s }, defBox)
+        if Cut.built.paint then Cut.built.paint() end
+        if not cutterEnabled then F.notify("Turn the CUTTER ON to sing with it", "info") end
+    end)
+end
+
+-- its part of the CUTTER SLOTS; returns how tall it is
+function Cut.emote.row(pg, y, defBox)
+    local C, E = Color3.fromRGB, Cut.emote
+    F.makeLabel(pg, "YOUR EMOTES: others should see these", UDim2.new(0,8,0,y), UDim2.new(0,236,0,20),
+        C(120,220,150), Enum.TextXAlignment.Left, 10)
+    local sendB = F.makeBtn(pg, "", UDim2.new(0,248,0,y), UDim2.new(0,148,0,20), C(45,40,60), nil, 9)
+    local prevB = F.makeBtn(pg, "◀", UDim2.new(0,8,0,y+24), UDim2.new(0,24,0,26), C(45,40,60), nil, 10)
+    local name = F.makeLabel(pg, "", UDim2.new(0,38,0,y+24), UDim2.new(0,150,0,26),
+        C(230,230,240), Enum.TextXAlignment.Left, 10)
+    name.TextTruncate = Enum.TextTruncate.AtEnd
+    local nextB = F.makeBtn(pg, "▶", UDim2.new(0,192,0,y+24), UDim2.new(0,24,0,26), C(45,40,60), nil, 10)
+    local info = F.makeLabel(pg, "", UDim2.new(0,222,0,y+24), UDim2.new(0,70,0,26),
+        C(130,130,150), Enum.TextXAlignment.Left, 9)
+    local useB = F.makeBtn(pg, "USE", UDim2.new(0,296,0,y+24), UDim2.new(0,56,0,26), C(70,120,255), nil, 9)
+    local findB = F.makeBtn(pg, "FIND", UDim2.new(0,356,0,y+24), UDim2.new(0,40,0,26), C(35,35,55), nil, 9)
+    local help = F.makeLabel(pg, "Emotes on your avatar work in most games. USE puts one on your four notes; pick better poses with the timeline above. If a friend can't see your poses hold, change SEND POSES.",
+        UDim2.new(0,8,0,y+54), UDim2.new(1,-16,0,28), C(130,130,150), Enum.TextXAlignment.Left, 9)
+    help.TextWrapped = true
+    E.paint = function()
+        if not info.Parent then return end
+        local e = E.list[E.at]
+        name.Text = e and e.name or "none found"
+        info.Text = e and (E.at .. " of " .. #E.list) or ""
+        sendB.Text = "SEND POSES: " .. E.send
+        sendB.BackgroundColor3 = (E.send == "OFF") and C(35,35,55) or C(45,40,60)
+    end
+    local function step(d)
+        if #E.list == 0 then E.scan() end
+        if #E.list > 0 then E.at = (E.at - 1 + d) % #E.list + 1 end
+        E.paint()
+    end
+    prevB.MouseButton1Click:Connect(function() step(-1) end)
+    nextB.MouseButton1Click:Connect(function() step(1) end)
+    useB.MouseButton1Click:Connect(function() E.use(defBox) end)
+    findB.MouseButton1Click:Connect(function()
+        E.bad = {}
+        local n = E.scan()
+        F.notify(n > 0 and (n .. (n == 1 and " emote" or " emotes") .. " on your avatar")
+            or "No emotes found. Equip one on your avatar and rejoin; some games turn emotes off", n > 0 and "success" or "warn")
+    end)
+    sendB.MouseButton1Click:Connect(function()
+        E.send = (E.send == "EMOTES" and "ALL") or (E.send == "ALL" and "OFF") or "EMOTES"
+        E.paint()
+    end)
+    pcall(E.scan)
+    E.paint()
+    return 88
 end
 
 -- ============================================================
@@ -17230,6 +17582,7 @@ function F.cutterWarm()
         end
         if Cut.warmGen ~= my or not animator then return end
         pcall(F.cutterLoadTrack)
+        pcall(Cut.emote.auto)
         local list = {}
         for _, tr in pairs(Cut.tracks) do
             if tr.Animation then table.insert(list, tr.Animation) end
@@ -17304,9 +17657,8 @@ function F.frameShow(f)
     local old = cutterTrack
     if old and Hold.track == old then Hold.track = tr end    -- a pose being held moves along with it
     cutterTrack = tr
-    if Cut.fr.resend or not tr.IsPlaying then tr:Play(0, 1, 0) end
-    tr:AdjustSpeed(0)
-    tr.TimePosition = math.clamp(f.t, 0, math.max(tr.Length - 0.001, 0))
+    if Cut.fr.resend and not Cut.emote.sends(tr) then tr:Play(0, 1, 0) end
+    Cut.emote.pin(tr, math.clamp(f.t, 0, math.max(tr.Length - 0.001, 0)))
     if old and old ~= tr then pcall(function() old:Stop(0) end) end
 end
 
@@ -17401,8 +17753,7 @@ function F.cutterReverse(track, gen)
         end
         if gen ~= Cut.sliceGen or not track.IsPlaying then return end
         -- back at the original pose: pin it exactly on that frame
-        track:AdjustSpeed(0)
-        track.TimePosition = to
+        Cut.emote.pin(track, to)
         F.cutterHome(track)
     end)
 end
@@ -17442,15 +17793,9 @@ function F.cutterRun(track, slice, gen, reach)
     Cut.sliceStart = a
     Cut.fr.list = nil          -- a slice, not frames
 
-    -- already playing: don't call Play again, which restarts and hitches.
-    -- Just move the playhead.
-    if not track.IsPlaying then track:Play(0) end
-    track.TimePosition = a
-
     if Cut.snap or span <= 0.001 then
         -- instant: land on the pose this frame
-        track:AdjustSpeed(0)
-        track.TimePosition = b
+        Cut.emote.pin(track, b)
         F.cutterLanded(track, gen)
         return
     end
@@ -17458,7 +17803,16 @@ function F.cutterRun(track, slice, gen, reach)
     -- speed the slice up so it always lands in `reach` seconds, whatever
     -- its real length, exactly like normal binds do
     local speed = span / math.max(reach, 0.01)
-    track:AdjustSpeed(speed)
+    if Cut.emote.sends(track) then
+        track:Play(0, Cut.emote.WEIGHT, speed)       -- others see a new Play, not a moved playhead
+        track.TimePosition = a
+    else
+        -- already playing: don't call Play again, which restarts and hitches.
+        -- Just move the playhead.
+        if not track.IsPlaying then track:Play(0) end
+        track.TimePosition = a
+        track:AdjustSpeed(speed)
+    end
     task.spawn(function()
         local dt = 1 / 60
         while gen == Cut.sliceGen and track.IsPlaying do
@@ -17467,8 +17821,7 @@ function F.cutterRun(track, slice, gen, reach)
             -- track wrapped back past the start): put it exactly on the stop
             -- frame now, so you never see a frame beyond the pose
             if tp + speed * dt >= b - 0.001 or tp < a - 0.002 then
-                track:AdjustSpeed(0)
-                track.TimePosition = b
+                Cut.emote.pin(track, b)
                 F.cutterLanded(track, gen)
                 return
             end
@@ -27128,7 +27481,8 @@ function Cut.buildSlots(pg, y, defBox)
 
     local ry = y + 58
     Cut.built.row(pg, ry, defBox)
-    ry = ry + 32
+    ry = ry + 34
+    ry = ry + Cut.emote.row(pg, ry, defBox)
     for i = 1, Lib.CUT_SLOTS do
         local slot = i
         local nameBox = F.makeBox(pg, UDim2.new(0,8,0,ry), UDim2.new(0,146,0,26), "slot " .. i,
@@ -27294,11 +27648,7 @@ function Lib.animProbe(id)
     local anr = (Cut.animator and Cut.animator.Parent and Cut.animator) or (animator and animator.Parent and animator)
     if not anr then return nil, 0 end
     if id == Cut.built.id and Cut.built.rig(anr) then return true, Cut.built.length end
-    local okL, tr = pcall(function()
-        local a = Instance.new("Animation")
-        a.AnimationId = "rbxassetid://" .. id
-        return anr:LoadAnimation(a)
-    end)
+    local okL, tr = pcall(function() return Cut.built.load(anr, id) end)
     if not okL or not tr then return false, 0 end
     local len, deadline = 0, os.clock() + 5
     while os.clock() < deadline and F.alive do
@@ -32651,6 +33001,7 @@ function F.teardown()
     pcall(function() for _, tr in pairs(Pose.cache) do tr:Stop(0.1) end end)
     pcall(function() for _, tr in pairs(Cut.tracks) do tr:Stop(0.1) end end)
     pcall(Cut.built.off)
+    pcall(function() if Cut.emote.idle then Cut.emote.idle:Stop(0.1) end end)
     pcall(function() if Result.winTrack then Result.winTrack:Stop(0.1) end end)
     pcall(function() if Result.sitTrack then Result.sitTrack:Stop(0.1) end end)
     pcall(F.cleanupAll)
