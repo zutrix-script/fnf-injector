@@ -33,6 +33,20 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.35.0
+      * NEW: TAP BPM, under the idle's BPM slider. Tap it along to a song:
+        from the third tap on, your idle plays at that speed and the menu's
+        beat lands on your taps. More taps make it more exact, and a beat
+        you skip is fine.
+      * NEW: a record on the menu's top left corner. It turns once every
+        four beats of the idle BPM with Boyfriend bopping on it, and he gets
+        his hurt face when your health bar's icon does. He's the bf icon from
+        your FNF sprites; without them it says BF.
+      * BINDS: one big VISUALIZER instead of the beat light, equalizer and
+        waveform. Its bars move on the beat instead of at random, each note
+        you play kicks its own part, and the four arrows count the beat. The
+        spectrogram on FX looks the same way.
+
     v7.34.0
       * CUTTER: Beat Battle Singer no longer drifts into its poses. Each one
         is a 0.07 second hit, and REACH TIME stretched it out in slow
@@ -790,7 +804,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.34.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.35.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1788,6 +1802,7 @@ local Idle = {
     id   = "",        -- the idle animation in the box
     auto = false,     -- it was looping: start it again on load and after you respawn
     box = nil, statusLbl = nil, listFrame = nil, syncBpmUI = nil,
+    taps = {}, tapGen = 0,          -- TAP BPM: when you tapped
 }
 
 -- ============================================================
@@ -2143,6 +2158,10 @@ local Funk = {
     rim = nil, rimGrad = nil, bodyGrad = nil, pattern = nil,
     titleBar = nil, titleText = nil, titleScale = nil, stripes = nil, sheen = nil,
     sweep = nil, activeScale = nil,
+    clk = { base = 0, at = 0, bpm = 100 },     -- the menu's beat counter (Funk.beat)
+    viz = {}, vizHit = {}, pads = nil, vizBpm = nil,
+    disc = nil,                                -- the record on the corner
+    DISC = Color3.fromRGB(255, 130, 215),      -- its label
     noSkin = {}, pending = {}, flushing = false, fitQ = {},
 }
 Funk.TAB_COLORS = { Funk.PINK, Funk.CYAN, Funk.GREEN, Funk.RED, Funk.YELLOW }
@@ -2178,8 +2197,6 @@ local micDeviceInput = nil
 local micAnalyzer    = nil
 local micWire        = nil
 local micAvailable    = false
-local specBars        = {}
-local SPEC_BAR_COUNT   = 20
 
 local bpmDetectTaps     = {}
 local BPM_TAP_WINDOW    = 8
@@ -12778,6 +12795,7 @@ function F.notePress(row, copied)
     if not npcOnly then Arms.onPress(row.dir) end
 
     F.hitArrow(row.dir)
+    Funk.vizHit[row.dir] = os.clock()
     FNFCamera:RegisterHit("PLAYER")
     if not copied then
         -- Ask the game server to heal; the server must validate and rate-limit this.
@@ -21724,6 +21742,50 @@ function F.setIdleBaseBPM(bpm)
     end
 end
 
+-- TAP BPM. Returns the tempo of your taps, how many there are, and when the
+-- last beat was (nil until there are three).
+function Idle.tap(now)
+    local T = Idle.taps
+    if T[#T] and now - T[#T] > 2 then T = {}; Idle.taps = T end        -- a new try
+    if T[#T] and now - T[#T] < 0.12 then return nil, #T end           -- a double click, not a beat
+    table.insert(T, now)
+    if #T > 16 then table.remove(T, 1) end
+    if #T < 3 then return nil, #T end
+
+    local gaps = {}
+    for i = 2, #T do gaps[i - 1] = T[i] - T[i - 1] end
+    local function middle(from, to)
+        local c = {}
+        for i = from, to do table.insert(c, gaps[i]) end
+        table.sort(c)
+        return c[math.ceil(#c / 2)]
+    end
+    -- on to another tempo without stopping: the last two gaps agree with each
+    -- other and not with the ones before, so only they count
+    local n = #gaps
+    if n >= 4 then
+        local was, a, b = middle(1, n - 2), gaps[n - 1], gaps[n]
+        if math.abs(a / was - 1) > 0.15 and math.abs(b / was - 1) > 0.15 and math.abs(a / b - 1) < 0.15 then
+            T = { T[#T - 2], T[#T - 1], T[#T] }
+            Idle.taps = T
+            gaps = { a, b }
+        end
+    end
+
+    -- the straight line that fits every tap best, so one early or late tap
+    -- hardly matters. A beat you skipped counts as a beat.
+    local beat = middle(1, #gaps)
+    local k, N, sk, st, skk, skt = 0, #T, 0, 0, 0, 0
+    for i = 2, N do
+        k = k + math.max(1, math.floor(gaps[i - 1] / beat + 0.5))
+        local t = T[i] - T[1]
+        sk, st, skk, skt = sk + k, st + t, skk + k * k, skt + k * t
+    end
+    local per = (N * skt - sk * st) / (N * skk - sk * sk)
+    local bpm = math.clamp(math.floor(60 / per + 0.5), 40, 300)
+    return bpm, N, T[1] + (st - per * sk) / N + per * k
+end
+
 -- ============================================================
 --  LIBRARY — saved idles and cutter slots, in their own file
 -- ============================================================
@@ -22734,6 +22796,7 @@ end
 -- all (Funk.makeRain).
 function Funk.dressMain(main)
     Funk.main = main
+    Funk.viz, Funk.pads, Funk.vizBpm, Funk.disc, F.spec = {}, nil, nil, nil, nil      -- built again with the menu
     main.BackgroundColor3 = Color3.new(1, 1, 1)   -- the gradient below carries the colour
     local rim = Funk.make("UIStroke", main, { Name = "FunkRim", Thickness = 2, Color = Color3.new(1, 1, 1),
         Transparency = 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
@@ -22760,8 +22823,8 @@ function Funk.dressMain(main)
 end
 
 -- The title bar: the menu's yellow with diagonal stripes, a shine that
--- sweeps across now and then, an ink edge, the four note colours as a
--- logo, the title (it bumps to the beat) and a version sticker.
+-- sweeps across now and then, an ink edge, the title (it bumps to the beat)
+-- and a version sticker, next to the record on the corner.
 function Funk.dressTitle(bar)
     Funk.titleBar = bar
     bar.BackgroundColor3 = Funk.MENU
@@ -22791,25 +22854,17 @@ function Funk.dressTitle(bar)
     Funk.make("Frame", bar, { Name = "Ink", Size = UDim2.new(1, 0, 0, 3), Position = UDim2.new(0, 0, 1, -3),
         BackgroundColor3 = Funk.INK, BorderSizePixel = 0 })
 
-    local logo = Funk.make("Frame", bar, { Name = "Logo", Size = UDim2.new(0, 13, 0, 13),
-        Position = UDim2.new(0, 12, 0.5, -8), BackgroundTransparency = 1 })
-    for i, col in ipairs({ Funk.PINK, Funk.CYAN, Funk.GREEN, Funk.RED }) do
-        local q = Funk.make("Frame", logo, { Size = UDim2.new(0, 6, 0, 6),
-            Position = UDim2.new(0, ((i - 1) % 2) * 7, 0, math.floor((i - 1) / 2) * 7),
-            BackgroundColor3 = col, BorderSizePixel = 0 })
-        Funk.make("UIStroke", q, { Color = Funk.INK, Thickness = 1, Transparency = 0.2 })
-    end
-
+    -- the logo is the record on the corner (Funk.buildDisc)
     local title = Funk.make("TextLabel", bar, {
-        Name = "Title", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 32, 0.5, -1),
-        Size = UDim2.new(0, 176, 0, 26), BackgroundTransparency = 1, RichText = true,
+        Name = "Title", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 56, 0.5, -1),
+        Size = UDim2.new(0, 174, 0, 26), BackgroundTransparency = 1, RichText = true,
         Text = '<font color="#7a2cf0">FNF</font> ANIM INJECTOR', TextColor3 = Funk.INK,
         FontFace = Funk.FONT, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left,
     })
     Funk.titleText = title
     Funk.titleScale = Funk.make("UIScale", title, {})
     local ver = Funk.make("TextLabel", bar, {
-        Name = "Version", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 214, 0.5, -1),
+        Name = "Version", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 236, 0.5, -1),
         Size = UDim2.new(0, 48, 0, 18), Rotation = -6, BackgroundColor3 = Funk.INK,
         Text = "v" .. INJECTOR_VERSION, TextColor3 = Funk.CYAN, FontFace = Funk.FONT, TextSize = 12,
     })
@@ -23047,6 +23102,12 @@ function Funk.dropShadow(target, opts)
         })
         Funk.make("UICorner", layer, { CornerRadius = UDim.new(0, radius + g) })
     end
+    Funk.follow(holder, target)
+    return holder
+end
+
+-- Keeps holder on target's spot, size, turn, visibility and UIScale.
+function Funk.follow(holder, target)
     local mirror = Funk.make("UIScale", holder, {})
     local function sync()
         holder.AnchorPoint = target.AnchorPoint
@@ -23067,7 +23128,6 @@ function Funk.dropShadow(target, opts)
     target.ChildAdded:Connect(function(c) if c:IsA("UIScale") then watchScale(c) end end)
     target:GetPropertyChangedSignal("Parent"):Connect(function() holder.Parent = target.Parent end)
     sync()
-    return holder
 end
 
 -- A shade inside a frame along one edge, fading in: for a ViewportFrame
@@ -23169,6 +23229,232 @@ function Funk.dropNote(lane)
     return n
 end
 
+-- ---------- the beat ----------
+-- One beat counter for the menu: the title, the tab you're on, the visualizer
+-- and the record. A new BPM carries on from the beat it's at, and TAP BPM puts
+-- a beat right on your taps.
+function Funk.beat()
+    local K, now = Funk.clk, os.clock()
+    local bpm = math.clamp(tonumber(idleBPM) or 100, 40, 300)
+    if K.bpm ~= bpm then
+        K.base = K.base + (now - K.at) * K.bpm / 60
+        K.at, K.bpm = now, bpm
+    end
+    return K.base + (now - K.at) * bpm / 60
+end
+function Funk.beatOn(t)
+    local K = Funk.clk
+    Funk.beat()
+    K.base = math.floor(K.base + (t - K.at) * K.bpm / 60 + 0.5)
+    K.at = t
+end
+
+-- ---------- visualizer ----------
+-- The dark screen the bars stand on, with a rim in the menu's colours.
+function Funk.vizScreen(page, y, h)
+    local box = Funk.make("Frame", page, { Name = "VizScreen", Position = UDim2.new(0, 8, 0, y), Size = UDim2.new(1, -16, 0, h),
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 })
+    Funk.make("UICorner", box, { CornerRadius = UDim.new(0, 6) })
+    Funk.make("UIGradient", box, { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(10, 6, 28), Color3.fromRGB(38, 20, 86)) })
+    local rim = Funk.make("UIStroke", box, { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = Color3.new(1, 1, 1), Thickness = 1.5 })
+    Funk.make("UIGradient", rim, { Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0,   Funk.PINK),
+        ColorSequenceKeypoint.new(0.5, Funk.PURPLE),
+        ColorSequenceKeypoint.new(1,   Funk.CYAN),
+    }) })
+    return box
+end
+
+-- A colour across the four notes, left to right (x is 0 to 1).
+function Funk.vizColor(x)
+    if Funk.mono then return Color3.new(1, 1, 1) end
+    local c = { Funk.PINK, Funk.CYAN, Funk.GREEN, Funk.RED }
+    local p = math.clamp(x * 4 - 0.5, 0, 3)
+    local i = math.min(math.floor(p), 2)
+    return c[i + 1]:Lerp(c[i + 2], p - i)
+end
+
+-- n bars in a box h pixels high, each with a cap that hangs at its peak.
+function Funk.vizBars(box, n, h)
+    local V = { box = box, n = n, bars = {}, caps = {}, level = {}, peak = {}, hang = {} }
+    for i = 1, n do
+        V.bars[i] = Funk.make("Frame", box, { Name = "Bar", AnchorPoint = Vector2.new(0, 1),
+            Position = UDim2.new((i - 1) / n, 1, 1, 0), Size = UDim2.new(1 / n, -2, 0.05, 0), BorderSizePixel = 0, ZIndex = 1 })
+        Funk.make("UIGradient", V.bars[i], { Rotation = 90,
+            Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(120, 105, 175)) })
+        V.caps[i] = Funk.make("Frame", box, { Name = "Cap", AnchorPoint = Vector2.new(0, 1),
+            Position = UDim2.new((i - 1) / n, 1, 0.95, 0), Size = UDim2.new(1 / n, -2, 0, 2),
+            BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.1, BorderSizePixel = 0, ZIndex = 3 })
+        V.level[i], V.peak[i], V.hang[i] = 0.05, 0.05, 0
+    end
+    -- dark lines cut the bars into blocks, like an old stereo
+    for y = 4, h - 1, 5 do
+        Funk.make("Frame", box, { Name = "Line", Position = UDim2.new(0, 0, 1, -y), Size = UDim2.new(1, 0, 0, 1),
+            BackgroundColor3 = Funk.INK, BackgroundTransparency = 0.2, BorderSizePixel = 0, ZIndex = 2 })
+    end
+    table.insert(Funk.viz, V)
+    return V
+end
+
+function Funk.vizPaint()
+    for _, V in ipairs(Funk.viz) do
+        for i, bar in ipairs(V.bars) do bar.BackgroundColor3 = Funk.vizColor((i - 0.5) / V.n) end
+    end
+    for i, pad in ipairs(Funk.pads or {}) do pad.BackgroundColor3 = Funk.vizColor((i - 0.5) / 4) end
+end
+
+-- How recently you played each note, 1 to 0.
+function Funk.vizKick(dir, now)
+    local at = Funk.vizHit[dir]
+    return at and math.exp(-(now - at) * 6) or 0
+end
+
+-- How high the bar at x stands: the low ones thump on the beat, the high ones
+-- tick between beats, the rest roll, and a note you play kicks its quarter.
+function Funk.vizLevel(x, beat, amp, kicks)
+    local thump = (1 - beat % 1) ^ 3
+    local tick = (1 - (beat + 0.5) % 1) ^ 4
+    local roll = 0.5 + 0.5 * math.sin(beat * 2.1 + x * 11) * math.sin(beat * 1.3 - x * 23)
+    local v = 0.06 + amp * (0.7 * thump * math.exp(-(x / 0.3) ^ 2) + 0.42 * tick * math.exp(-((1 - x) / 0.3) ^ 2)
+        + (0.14 + 0.2 * thump) * roll)
+    for i = 1, 4 do
+        v = v + 0.75 * kicks[i] * math.exp(-((x - (i - 0.5) / 4) / 0.09) ^ 2)
+    end
+    return math.clamp(v, 0.05, 1)
+end
+
+function Funk.vizStep(dt)
+    local now, beat, kicks = os.clock(), nil, nil
+    for _, V in ipairs(Funk.viz) do
+        if F.vizShown(V.box) then
+            if not beat then
+                beat, kicks = Funk.beat(), {}
+                for i, dir in ipairs(ARROW_ORDER) do kicks[i] = Funk.vizKick(dir, now) end
+            end
+            local amp = StatusState.playing and 1 or 0.6
+            local up, down = 1 - math.exp(-dt * 40), 1 - math.exp(-dt * 10)
+            for i = 1, V.n do
+                local want = V.mic and V.mic[i] or Funk.vizLevel((i - 0.5) / V.n, beat, amp, kicks)
+                local lv = V.level[i]
+                lv = lv + (want - lv) * (want > lv and up or down)
+                V.level[i] = lv
+                V.bars[i].Size = UDim2.new(1 / V.n, -2, lv, 0)
+                -- the cap jumps with its bar, hangs a moment, then sinks
+                if lv >= V.peak[i] then
+                    V.peak[i], V.hang[i] = lv, 0.18
+                elseif V.hang[i] > 0 then
+                    V.hang[i] = V.hang[i] - dt
+                else
+                    V.peak[i] = math.max(lv, V.peak[i] - dt * 0.9)
+                end
+                V.caps[i].Position = UDim2.new((i - 1) / V.n, 1, 1 - V.peak[i], 0)
+            end
+        end
+    end
+    if Funk.pads and F.vizShown(Funk.pads[1]) then
+        beat = beat or Funk.beat()
+        for i, dir in ipairs(ARROW_ORDER) do
+            local lit = math.floor(beat) % 4 == i - 1 and (1 - beat % 1) ^ 1.5 or 0
+            lit = math.max(lit, Funk.vizKick(dir, now))
+            Funk.pads[i].BackgroundTransparency = 0.8 - 0.8 * lit
+        end
+        local text = math.floor(Funk.clk.bpm + 0.5) .. " BPM"
+        if Funk.vizBpm.Text ~= text then Funk.vizBpm.Text = text end
+    end
+end
+
+-- ---------- the record ----------
+-- It hangs over the menu's top left corner, so it can't be inside the menu
+-- (that cuts off what sticks out): it sits in a holder that follows it.
+function Funk.buildDisc(main)
+    local D = { turn = 0 }
+    local round = function(o) Funk.make("UICorner", o, { CornerRadius = UDim.new(1, 0) }); return o end
+    local mid = { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0), BorderSizePixel = 0 }
+    local function piece(class, parent, size, z, props)
+        for k, v in pairs(mid) do if props[k] == nil then props[k] = v end end
+        props.Size, props.ZIndex = UDim2.new(0, size, 0, size), z
+        return Funk.make(class, parent, props)
+    end
+    local holder = Funk.make("Frame", main.Parent, { Name = "MainDisc", BackgroundTransparency = 1, BorderSizePixel = 0,
+        ZIndex = main.ZIndex + 1 })
+    Funk.follow(holder, main)
+
+    local disc = round(piece("Frame", holder, 72, 1, { Name = "Disc", Position = UDim2.new(0, 13, 0, 11),
+        BackgroundColor3 = Color3.fromRGB(16, 13, 24) }))
+    D.scale = Funk.make("UIScale", disc, {})
+    local rim = Funk.make("UIStroke", disc, { Thickness = 2, Color = Color3.new(1, 1, 1), ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+    D.rimGrad = Funk.make("UIGradient", rim, { Rotation = 45, Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0,   Funk.CYAN),
+        ColorSequenceKeypoint.new(0.5, Funk.PURPLE),
+        ColorSequenceKeypoint.new(1,   Funk.PINK),
+    }) })
+    D.rimGrad.Enabled = not Funk.mono
+
+    -- what turns: the shine across it, the grooves and a dot in each note colour
+    local spin = piece("Frame", disc, 72, 1, { Name = "Spin", BackgroundTransparency = 1 })
+    D.spin = spin
+    local shine = round(piece("Frame", spin, 70, 1, { Name = "Shine", BackgroundColor3 = Color3.new(1, 1, 1) }))
+    Funk.make("UIGradient", shine, { Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.36, 1), NumberSequenceKeypoint.new(0.5, 0.6),
+        NumberSequenceKeypoint.new(0.64, 1), NumberSequenceKeypoint.new(1, 1),
+    }) })
+    for _, size in ipairs({ 67, 62, 57 }) do
+        local groove = round(piece("Frame", spin, size, 2, { Name = "Groove", BackgroundTransparency = 1 }))
+        Funk.make("UIStroke", groove, { Thickness = 1, Color = Color3.new(1, 1, 1), Transparency = 0.86 })
+    end
+    for i, col in ipairs({ Funk.PINK, Funk.CYAN, Funk.GREEN, Funk.RED }) do
+        local a = math.rad(i * 90 - 45)
+        round(piece("Frame", spin, 5, 3, { Name = "Dot", BackgroundColor3 = col,
+            Position = UDim2.new(0.5 + 0.43 * math.cos(a), 0, 0.5 + 0.43 * math.sin(a), 0) }))
+    end
+
+    -- the label in the middle, and Boyfriend on it, the right way up
+    D.label = round(piece("Frame", disc, 50, 4, { Name = "Label", BackgroundColor3 = Funk.DISC }))
+    Funk.make("UIGradient", D.label, { Rotation = 90, Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(190, 150, 230)) })
+    D.well, D.hurt = Skin.img("icon_bf"), Skin.img("icon_bf_lose")
+    if D.well then
+        D.face = piece("ImageLabel", disc, 56, 5, { Name = "BF", BackgroundTransparency = 1, Image = D.well,
+            ScaleType = Enum.ScaleType.Fit, Position = UDim2.new(0.5, 1, 0.5, 0) })
+        -- both faces now, so the first swap doesn't blink
+        task.spawn(function()
+            pcall(function() game:GetService("ContentProvider"):PreloadAsync({ D.well, D.hurt }) end)
+        end)
+    else
+        D.face = piece("TextLabel", disc, 38, 5, { Name = "BF", BackgroundTransparency = 1, Text = "BF",
+            TextColor3 = Color3.new(1, 1, 1), FontFace = Funk.FONT, TextSize = 20 })
+    end
+    D.faceScale = Funk.make("UIScale", D.face, {})
+    Funk.disc = D
+end
+
+-- Your side of the health bar is about to lose: the same moment its icon
+-- changes. With the bar off it's your character's own health.
+function Funk.hurt()
+    if Health.enabled then return (Health.display or 0.5) < 0.2 end
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    return hum ~= nil and hum.MaxHealth > 0 and hum.Health / hum.MaxHealth < 0.2
+end
+
+-- k is 1 on the beat and fades to 0 before the next one
+function Funk.stepDisc(dt, k)
+    local D = Funk.disc
+    if not D or not D.spin.Parent then return end
+    D.turn = (D.turn + dt * Funk.clk.bpm / 60 * 90) % 360        -- once around every four beats
+    D.spin.Rotation = D.turn
+    D.scale.Scale = 1 + 0.05 * k
+    D.faceScale.Scale = 1 + 0.16 * k
+    local hurt = Funk.hurt()
+    if hurt ~= D.isHurt then
+        D.isHurt = hurt
+        D.label.BackgroundColor3 = hurt and Color3.fromRGB(190, 24, 50) or Funk.DISC
+        if D.well then
+            D.face.Image = hurt and D.hurt or D.well
+        else
+            D.face.Text = hurt and "x_x" or "BF"
+        end
+    end
+end
+
 -- ---------- motion ----------
 -- One loop: the rim turns, the title and the tab you're on bump to the
 -- idle BPM, the title's shine sweeps by, and texts get fitted.
@@ -23184,8 +23470,8 @@ function Funk.startLoop()
         Funk.t = t
         if t - lastUnpark > 0.5 then lastUnpark = t; Funk.unpark() end
         if Funk.rimGrad and not Funk.mono then Funk.rimGrad.Rotation = (t * 30) % 360 end
-        local bpm = math.clamp(tonumber(idleBPM) or 100, 40, 260)
-        local k = (1 - (os.clock() * bpm / 60) % 1) ^ 4
+        local k = (1 - Funk.beat() % 1) ^ 4
+        Funk.stepDisc(dt, k)
         if Funk.titleScale then Funk.titleScale.Scale = 1 + 0.05 * k end
         if Funk.activeScale then Funk.activeScale.Scale = 1 + 0.04 * k end
         local sh = Funk.sheen
@@ -23218,6 +23504,8 @@ function Funk.applyTheme(name)
         if Funk.stripes then Funk.stripes.Visible = not mono end
         if Funk.titleText then Funk.titleText.TextColor3 = mono and Color3.new(1, 1, 1) or Funk.INK end
     end
+    Funk.vizPaint()
+    if Funk.disc then Funk.disc.rimGrad.Enabled = not mono end
     for page in pairs(Funk.backs) do
         Funk.sig[page] = nil
         Funk.markSections(page)
@@ -24221,7 +24509,7 @@ end
 -- ============================================================
 --  BEAT / VISUALIZER LOOPS
 -- ============================================================
-local eqBars, waveBars, beatDot, notesLayer = nil, nil, nil, nil
+local notesLayer = nil
 
 -- True when a panel widget can actually be seen: the panel is open and
 -- everything above the widget is visible (its tab is the selected one,
@@ -24246,56 +24534,7 @@ function F.startVisualizerLoops()
     F._vizLoopsStarted = true
     task.spawn(function()
         while F.alive do
-            local speed = StatusState.playing and 0.08 or 0.22
-            task.wait(speed)
-            if eqBars and F.vizShown(eqBars[1]) then
-                for _, bar in ipairs(eqBars) do
-                    local h = StatusState.playing and (0.25 + math.random() * 0.75) or (0.08 + math.random() * 0.2)
-                    TweenService:Create(bar, TweenInfo.new(speed, Enum.EasingStyle.Sine), {
-                        Size = UDim2.new(bar.Size.X, UDim.new(h, 0))
-                    }):Play()
-                end
-            end
-        end
-    end)
-
-    task.spawn(function()
-        local t = 0
-        while F.alive do
-            local dt = RunService.Heartbeat:Wait()
-            t = t + (StatusState.bpm / 60) * 0.03
-            if waveBars and F.vizShown(waveBars[1]) then
-                for i, bar in ipairs(waveBars) do
-                    local h = 0.15 + 0.35 * (0.5 + 0.5 * math.sin(t + i * 0.6))
-                    bar.Size = UDim2.new(bar.Size.X, UDim.new(h, 0))
-                end
-            end
-            -- spectrum bars glide to the heights the 20 Hz loop below sets,
-            -- instead of that loop making a new Tween per bar per tick
-            local targets = F.specTargets
-            if targets and F.vizShown(specBars[1]) then
-                local k = math.min(1, dt * 22)
-                for i, bar in ipairs(specBars) do
-                    local want = targets[i]
-                    if want then
-                        local cur = bar.Size.Y.Scale
-                        bar.Size = UDim2.new(bar.Size.X, UDim.new(cur + (want - cur) * k, 0))
-                    end
-                end
-            end
-        end
-    end)
-
-    task.spawn(function()
-        while F.alive do
-            local interval = 60 / math.max(1, StatusState.bpm)
-            task.wait(interval)
-            if beatDot and F.vizShown(beatDot) then
-                beatDot.Size = UDim2.new(0, 22, 0, 22)
-                TweenService:Create(beatDot, TweenInfo.new(interval * 0.85, Enum.EasingStyle.Quad), {
-                    Size = UDim2.new(0, 10, 0, 10)
-                }):Play()
-            end
+            Funk.vizStep(math.min(RunService.Heartbeat:Wait(), 0.1))
         end
     end)
 
@@ -24346,28 +24585,21 @@ function F.startVisualizerLoops()
     task.spawn(function()
         while F.alive do
             task.wait(0.05)
-            if #specBars > 0 and F.vizShown(specBars[1]) then
-                -- only work out where each bar should be; the per-frame loop
-                -- above moves them there
-                local targets = F.specTargets or {}
-                F.specTargets = targets
-                if micAvailable and micAnalyzer then
-                    local ok, spectrum = pcall(function() return micAnalyzer:GetSpectrum() end)
-                    if ok and spectrum then
-                        local n = #spectrum
-                        for i = 1, #specBars do
-                            local idx = math.max(1, math.floor((i / #specBars) * n))
-                            local mag = spectrum[idx] or 0
-                            targets[i] = math.clamp(mag * 2, 0.05, 1)
-                        end
-                    else
-                        micAvailable = false
+            -- only the mic needs reading here; without it the spectrogram
+            -- moves on the beat like the one on BINDS (Funk.vizStep)
+            local V = F.spec
+            if not (micAvailable and micAnalyzer) then
+                if V then V.mic = nil end
+            elseif V and F.vizShown(V.box) then
+                local ok, spectrum = pcall(function() return micAnalyzer:GetSpectrum() end)
+                if ok and spectrum then
+                    V.mic = V.mic or {}
+                    for i = 1, V.n do
+                        local idx = math.max(1, math.floor((i / V.n) * #spectrum))
+                        V.mic[i] = math.clamp((spectrum[idx] or 0) * 2, 0.05, 1)
                     end
                 else
-                    for i = 1, #specBars do
-                        local base = StatusState.playing and 0.3 or 0.08
-                        targets[i] = base + math.random() * (StatusState.playing and 0.6 or 0.15)
-                    end
+                    micAvailable = false
                 end
             end
         end
@@ -25776,104 +26008,47 @@ function F.buildTab_Binds(pages)
         bpmValLbl.Text = string.format("%d BPM", math.floor(idleBPM + 0.5))
     end
 
-    -- ---- BEAT SYNC / EQUALIZER / WAVEFORM: three little arcade screens ----
-    local vizY = bpmSliderY + 34
+    -- TAP BPM: on the press, not the release, so it's when you meant it
+    local tapY = bpmSliderY + 30
+    local TAP_TEXT = "TAP BPM  ·  tap along to the song"
+    local tapBtn = F.makeBtn(pg1, TAP_TEXT, UDim2.new(0,8,0,tapY), UDim2.new(0,386,0,34), Color3.fromRGB(165,85,255), nil, 12)
+    tapBtn.MouseButton1Down:Connect(function()
+        local bpm, count, at = Idle.tap(os.clock())
+        if bpm then
+            F.setIdleBPM(bpm)
+            Funk.beatOn(at)
+            Idle.syncBpmUI()
+            tapBtn.Text = bpm .. " BPM  ·  keep tapping to get it exact"
+        else
+            tapBtn.Text = "TAP  ·  " .. (3 - count) .. " more"
+        end
+        Idle.tapGen = Idle.tapGen + 1
+        local gen = Idle.tapGen
+        task.delay(2, function()
+            if gen == Idle.tapGen and tapBtn.Parent then tapBtn.Text = TAP_TEXT end
+        end)
+    end)
+
+    -- ---- VISUALIZER: one wide screen, on the beat ----
+    local vizY = tapY + 42
     F.makeDivider(pg1, vizY, Color3.fromRGB(0,200,255))
-    local function vizScreen(x, w, label, col)
-        F.makeLabel(pg1, label, UDim2.new(0,x,0,vizY+8), UDim2.new(0,w,0,16), col, Enum.TextXAlignment.Left, 10)
-        local box = Funk.make("Frame", pg1, {
-            Name = label, Position = UDim2.new(0,x,0,vizY+26), Size = UDim2.new(0,w,0,34),
-            BackgroundColor3 = Funk.INK, BackgroundTransparency = 0.05, BorderSizePixel = 0,
-        })
-        Funk.make("UICorner", box, { CornerRadius = UDim.new(0,3) })
-        Funk.make("UIStroke", box, { ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-            Color = col, Thickness = 1.5, Transparency = 0.25 })
-        -- a glare line along the top, like a screen
-        Funk.make("Frame", box, { Size = UDim2.new(1,-6,0,1), Position = UDim2.new(0,3,0,2),
-            BackgroundColor3 = Color3.new(1,1,1), BackgroundTransparency = 0.85, BorderSizePixel = 0, ZIndex = 1 })
-        return box
-    end
-    local function vizGuide(box, yScale)
-        Funk.make("Frame", box, { Size = UDim2.new(1,-10,0,1), Position = UDim2.new(0,5,yScale,0),
-            BackgroundColor3 = Color3.new(1,1,1), BackgroundTransparency = 0.9, BorderSizePixel = 0, ZIndex = 1 })
+    local vizTitle = F.makeLabel(pg1, "VISUALIZER", UDim2.new(0,8,0,vizY+8), UDim2.new(0,160,0,16), Color3.fromRGB(255,80,180), Enum.TextXAlignment.Left, 11)
+    F.regText(vizTitle)
+    Funk.vizBpm = F.makeLabel(pg1, "", UDim2.new(1,-168,0,vizY+8), UDim2.new(0,160,0,16), Color3.fromRGB(0,229,255), Enum.TextXAlignment.Right, 11)
+    local screen = Funk.vizScreen(pg1, vizY + 28, 88)
+    local stage = Funk.make("Frame", screen, { Name = "Stage", Position = UDim2.new(0,8,0,8), Size = UDim2.new(1,-16,0,56),
+        BackgroundTransparency = 1 })
+    Funk.vizBars(stage, 32, 56)
+    -- under it the four notes: one lights up on each beat, and when you play it
+    Funk.pads = {}
+    for i, dir in ipairs(ARROW_ORDER) do
+        Funk.pads[i] = Funk.make("TextLabel", screen, { Name = "Pad" .. dir, Position = UDim2.new((i-1)/4, i == 1 and 8 or 4, 1, -20),
+            Size = UDim2.new(1/4, (i == 1 or i == 4) and -12 or -8, 0, 14), BackgroundTransparency = 0.8, BorderSizePixel = 0,
+            Text = ARROW_SYMBOLS[dir], TextColor3 = Color3.new(1,1,1), FontFace = Funk.FONT, TextSize = 10, ZIndex = 2 })
+        Funk.make("UICorner", Funk.pads[i], { CornerRadius = UDim.new(0,3) })
     end
 
-    -- the beat light pulses inside a ring, between a left and a right arrow
-    local beatBox = vizScreen(8, 96, "BEAT SYNC", Color3.fromRGB(255,80,180))
-    local ring = Funk.make("Frame", beatBox, { AnchorPoint = Vector2.new(0.5,0.5),
-        Position = UDim2.new(0.5,0,0.5,0), Size = UDim2.new(0,26,0,26), BackgroundTransparency = 1, ZIndex = 1 })
-    Funk.make("UICorner", ring, { CornerRadius = UDim.new(1,0) })
-    F.regStroke(Funk.make("UIStroke", ring, { Color = THEMES[currentThemeName].accent, Thickness = 1.5, Transparency = 0.5 }))
-    for _, a in ipairs({ { "◄", ARROW_COLORS.LEFT.hit, UDim2.new(0,14,0.5,0) }, { "►", ARROW_COLORS.RIGHT.hit, UDim2.new(1,-14,0.5,0) } }) do
-        Funk.make("TextLabel", beatBox, { AnchorPoint = Vector2.new(0.5,0.5), Position = a[3], Size = UDim2.new(0,14,0,14),
-            BackgroundTransparency = 1, Text = a[1], TextColor3 = a[2], TextTransparency = 0.25,
-            FontFace = Funk.FONT, TextSize = 12, ZIndex = 1 })
-    end
-    beatDot = Instance.new("Frame")
-    beatDot.AnchorPoint = Vector2.new(0.5,0.5)
-    beatDot.Size = UDim2.new(0,10,0,10)
-    beatDot.Position = UDim2.new(0.5,0,0.5,0)
-    beatDot.BackgroundColor3 = Color3.fromRGB(255,80,180)
-    beatDot.BorderSizePixel = 0; beatDot.ZIndex = 2; beatDot.Parent = beatBox
-    F.uiCorner(beatDot, UDim.new(1,0))
-    F.regBg(beatDot)
-
-    -- eight level bars, standing on the bottom, brighter at the top
-    local eqBox = vizScreen(112, 152, "EQUALIZER", Color3.fromRGB(255,218,64))
-    vizGuide(eqBox, 0.36); vizGuide(eqBox, 0.66)
-    local eqHolder = Instance.new("Frame")
-    eqHolder.Size = UDim2.new(1,-10,1,-8); eqHolder.Position = UDim2.new(0,5,0,4)
-    eqHolder.BackgroundTransparency = 1; eqHolder.ZIndex = 2; eqHolder.Parent = eqBox
-    local eqLayout = Instance.new("UIListLayout")
-    eqLayout.FillDirection = Enum.FillDirection.Horizontal
-    eqLayout.Padding = UDim.new(0,3)
-    eqLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
-    eqLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    eqLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    eqLayout.Parent = eqHolder
-    eqBars = {}
-    for i = 1, 8 do
-        local bar = Instance.new("Frame")
-        bar.Size = UDim2.new(0, 14, 0.2, 0)
-        bar.LayoutOrder = i
-        bar.BackgroundColor3 = THEMES[currentThemeName].accent
-        bar.BorderSizePixel = 0
-        bar.Parent = eqHolder
-        F.uiCorner(bar, UDim.new(0,1))
-        F.regBg(bar)
-        local shade = Instance.new("UIGradient")
-        shade.Rotation = 90
-        shade.Color = ColorSequence.new(Color3.fromRGB(255,255,255), Color3.fromRGB(150,140,190))
-        shade.Parent = bar
-        table.insert(eqBars, bar)
-    end
-
-    -- sixteen thin bars rolling around a centre line
-    local waveBox = vizScreen(272, 152, "WAVEFORM", Color3.fromRGB(0,229,255))
-    vizGuide(waveBox, 0.5)
-    local waveHolder = Instance.new("Frame")
-    waveHolder.Size = UDim2.new(1,-10,1,-8); waveHolder.Position = UDim2.new(0,5,0,4)
-    waveHolder.BackgroundTransparency = 1; waveHolder.ZIndex = 2; waveHolder.Parent = waveBox
-    local waveLayout = Instance.new("UIListLayout")
-    waveLayout.FillDirection = Enum.FillDirection.Horizontal
-    waveLayout.Padding = UDim.new(0,3)
-    waveLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-    waveLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    waveLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    waveLayout.Parent = waveHolder
-    waveBars = {}
-    for i = 1, 16 do
-        local bar = Instance.new("Frame")
-        bar.Size = UDim2.new(0, 6, 0.3, 0)
-        bar.LayoutOrder = i
-        bar.BackgroundColor3 = THEMES[currentThemeName].accent2
-        bar.BorderSizePixel = 0
-        bar.Parent = waveHolder
-        F.uiCorner(bar, UDim.new(1,0))
-        table.insert(waveBars, bar)
-    end
-
-    local statusY = vizY + 68
+    local statusY = vizY + 126
     F.makeDivider(pg1, statusY, Color3.fromRGB(255,80,180))
     local statusTitle = F.makeLabel(pg1, "📊 STATUS", UDim2.new(0,8,0,statusY+6), UDim2.new(0,120,0,18), Color3.fromRGB(255,80,180), Enum.TextXAlignment.Left, 11)
     F.regText(statusTitle)
@@ -30837,26 +31012,10 @@ function F.buildTab_FX(pages)
     F.makeLabel(pgFx, "Uses Roblox's mic Audio API if this client/game supports it; otherwise the bars react to animation state instead.",
         UDim2.new(0,8,0,312), UDim2.new(1,-16,0,28), Color3.fromRGB(130,130,150), Enum.TextXAlignment.Left, 10)
 
-    local specHolder = Instance.new("Frame")
-    specHolder.Size = UDim2.new(1,-16,0,60); specHolder.Position = UDim2.new(0,8,0,346)
-    specHolder.BackgroundColor3 = Color3.fromRGB(18,18,26); specHolder.BorderSizePixel = 0
-    specHolder.Parent = pgFx; F.uiCorner(specHolder)
-    local specLayout = Instance.new("UIListLayout")
-    specLayout.FillDirection = Enum.FillDirection.Horizontal
-    specLayout.Padding = UDim.new(0,3)
-    specLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
-    specLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    specLayout.Parent = specHolder
-    specBars = {}
-    for i = 1, SPEC_BAR_COUNT do
-        local bar = Instance.new("Frame")
-        bar.Size = UDim2.new(0, 6, 0.15, 0)
-        bar.BackgroundColor3 = THEMES[currentThemeName].accent2
-        bar.BorderSizePixel = 0
-        bar.Parent = specHolder
-        F.uiCorner(bar, UDim.new(0,2))
-        table.insert(specBars, bar)
-    end
+    local specHolder = Funk.vizScreen(pgFx, 346, 60)
+    local specStage = Funk.make("Frame", specHolder, { Name = "Stage", Position = UDim2.new(0,8,0,6), Size = UDim2.new(1,-16,1,-12),
+        BackgroundTransparency = 1 })
+    F.spec = Funk.vizBars(specStage, 32, 48)
 
     local micBtn = F.makeBtn(pgFx, "🎙 REQUEST MIC ACCESS", UDim2.new(0,8,0,414), UDim2.new(1,-16,0,30), Color3.fromRGB(70,120,255), nil, 11)
     micBtn.MouseButton1Click:Connect(function()
@@ -32509,12 +32668,13 @@ function F.buildGUI()
         line.Parent = scanlineHolder
     end
 
-    -- the menu's yellow bar: stripes, shine, note-colour logo, the title
+    -- the menu's yellow bar: stripes, shine, the title
     -- bumping to the beat and a version sticker
     local titleBar = Instance.new("Frame")
     titleBar.Size = UDim2.new(1,0,0,40)
     titleBar.BorderSizePixel = 0; titleBar.ZIndex = 3; titleBar.Parent = main
     Funk.dressTitle(titleBar)
+    Funk.buildDisc(main)
     Funk.rule(main, 40)
 
     local toggleBtn = F.makeBtn(titleBar, "HIDE",
