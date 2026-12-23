@@ -33,6 +33,14 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.34.0
+      * CUTTER: Beat Battle Singer no longer drifts into its poses. Each one
+        is a 0.07 second hit, and REACH TIME stretched it out in slow
+        motion. It plays at its own speed now, or faster if REACH TIME is
+        shorter than that. The NPC that raps for you does the same.
+      * REMOVED for now: FRAMES in the CUTTER tab. Every note plays its
+        slice. Frames you made stay in your settings and slots.
+
     v7.33.0
       * CUTTER: FRAMES: OFF turns them off for every note, ALT ones too. It
         used to turn off only the note you had picked, so after MAKE ALL 4
@@ -782,7 +790,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.33.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.34.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1314,6 +1322,7 @@ local Cut = {
     -- its slice. Each slice keeps its own: frames = { { id, t, n }, ... } (n =
     -- how many ticks it's held) and framesOn.
     fr = {
+        out = true,             -- taken out for now: nothing plays them or shows them
         MAX = 16, fps = 24, make = 4,
         loop = false,           -- WHILE HELD: go through them again and again
         resend = false,         -- play the track again on every jump
@@ -16497,7 +16506,7 @@ function Copy.npcPress(row, id, slice)
             tr:AdjustSpeed(0)
             tr.TimePosition = b
         else
-            local reach = math.max(math.min(Cut.reach or 0.1, limit or 1), 0.01)
+            local reach = math.max(Cut.built.reach(id, slice, math.min(Cut.reach or 0.1, limit or 1)), 0.01)
             tr.TimePosition = a
             tr:AdjustSpeed((b - a) / reach)
             N.freezeAt, N.freezeTo = os.clock() + reach, b
@@ -16984,6 +16993,12 @@ function Cut.built.swap(T)
 end
 
 -- LOAD: put it on your four notes, and remember what was there for BACK
+-- Its poses are two frames long. Stretched over REACH TIME they'd drift in
+-- slow motion, so it never plays slower than it was made.
+function Cut.built.reach(id, slice, reach)
+    if id ~= Cut.built.id then return reach end
+    return math.min(reach, math.abs(slice.stop - slice.start))
+end
 function Cut.built.use(defBox)
     local B = Cut.built
     local mine = cutterAnimId ~= B.id
@@ -17272,6 +17287,7 @@ end
 
 -- the frames a note plays, or nil when it plays its slice
 function F.cutFrames(s)
+    if Cut.fr.out then return nil end
     local l = s and s.framesOn and s.frames
     return (type(l) == "table" and #l > 0) and l or nil
 end
@@ -17539,7 +17555,7 @@ function F.cutterPlaySlice(dir, slice, id)
 
     -- tapping quicker than the reach time: land before the next tap
     local limit = F.tapLimit(gap)
-    local reach = math.min(Cut.reach, limit or Cut.reach)
+    local reach = Cut.built.reach(id, slice, math.min(Cut.reach, limit or Cut.reach))
 
     if tr.Length > 0 then
         Cut.emptyAt[id] = nil
@@ -26756,7 +26772,7 @@ function F.buildTab_Cutter(pages)
     end)
 
     -- one card per note: its own animation ID, then its in/out times
-    local nY = Cut.buildFrames(pg, mY + 38)
+    local nY = Cut.fr.out and mY + 38 or Cut.buildFrames(pg, mY + 38)
     local CARD = 66
     Cut.startBoxes, Cut.stopBoxes, Cut.idBoxes = {}, {}, {}
     for i, dir in ipairs(ARROW_ORDER) do
