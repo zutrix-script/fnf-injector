@@ -23,6 +23,16 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.37.1
+      * AERIAL: your notes do the same moves up there as on the ground. LEFT
+        and RIGHT slice past them to their other side, UP leaps over them and
+        lands behind, DOWN stabs in and back out. When they're on the ground
+        under you, LEFT, RIGHT and DOWN go down to them and come back up.
+        TELEPORT RUSH matches too, and LEAP HEIGHT counts in the air as well.
+      * STABILIZER: somebody who leaps over and over doesn't pull you up with
+        them, bit by bit.
+      * Landing in the middle of a cut doesn't throw you up first.
+
     v7.37.0
       * NEW: AERIAL, on the MOVEMENT tab. BODY MOVEMENT in the sky: N takes you
         up and your notes cut around your opponent in the air. LEFT and RIGHT
@@ -832,7 +842,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.37.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.37.1"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1234,7 +1244,6 @@ F.Body = {
     -- AERIAL: the same in the air (you fly, see FLY)
     airKey = "N",          -- takes you up, and lands you again
     up     = 14,           -- studs it takes you up
-    rise   = 7,            -- how far up and down the cuts go
 
     -- live
     tookOn = false, starting = false,
@@ -5575,29 +5584,36 @@ function Fly.level(dt, y, steer)
     end
     local r = Fly.partnerRoot
     if not (Fly.stab and r and r.Parent) then
-        st.who, st.say = nil, nil
+        st.who, st.say, st.up = nil, nil, false
         return go
     end
     if r == Copy.npc.root then
-        st.who, st.say = nil, "the NPC stays level with you"
+        st.who, st.say, st.up = nil, "the NPC stays level with you", false
         return go
     end
     local ty = r.Position.Y
     if st.who ~= r or math.abs(ty - st.ty) > 40 then       -- somebody else, or they were put somewhere else
         st.who, st.y, st.ty, st.v, st.rv, st.av, st.apartT, st.airT, st.high, st.floorT, st.lead, st.newT =
             r, ty, ty, 0, 0, 0, nil, nil, false, 0, nil, now
+        st.at, st.side, st.cutT = r.Position, 0, -10
     end
     if steer or Fly.rising ~= 0 then st.lead, st.mineT = "ME", now end
     -- Their height with their poses, their cuts and their bobbing smoothed out.
-    -- Up and down all the time (they're cutting too): the middle of it is their
-    -- height, or you'd each run after the other's cuts and drift off together.
+    -- Cutting (that fast sideways is no flying) or up and down all the time: a
+    -- leap starts and ends at their level, so the low end of it is their height.
+    -- Going by all of it, you'd each run after the other's leaps, up and up.
+    local gone = r.Position - st.at
+    st.at = r.Position
+    st.side = st.side + (Vector3.new(gone.X, 0, gone.Z).Magnitude / dt - st.side) * (1 - math.exp(-dt * 10))
+    if st.side > 45 then st.cutT = now end
     local raw, slow = (ty - st.ty) / dt, 1 - math.exp(-dt / 0.8)
     st.ty, st.rv, st.av = ty, st.rv + (raw - st.rv) * slow, st.av + (math.abs(raw) - st.av) * slow
-    local shaky = st.av - math.abs(st.rv) > 6
+    local shaky = st.av - math.abs(st.rv) > 6 or now - st.cutT < 0.8
     local was, off = st.y, math.abs(ty - st.y)
-    st.y = st.y + (ty - st.y) * (1 - math.exp(-dt * (shaky and 1.1 + math.max(off - 18, 0) or math.min(4 + off * 2, 30))))
+    st.y = st.y + (ty - st.y) * (1 - math.exp(-dt * (shaky and ((ty < st.y) and 6 or 0.4 + math.max(off - 18, 0)) or math.min(4 + off * 2, 30))))
     st.v = st.v + ((st.y - was) / dt - st.v) * (1 - math.exp(-dt * 8))
-    if not Fly.mateUp(r, now) then
+    st.up = Fly.mateUp(r, now)
+    if not st.up then
         st.say, st.apartT = "is on the ground, so you keep your height", nil
         if st.lead == "THEM" then st.lead = nil end
         return go
@@ -5617,7 +5633,7 @@ function Fly.level(dt, y, steer)
         end
         st.apartT = st.apartT or now
         -- small steps wait a little: a held UP pose isn't flying off
-        local wait = shaky and ((far > 12) and 0.2 or 1) or (far > 8) and 0 or (far > 4.5) and 0.3 or 1
+        local wait = shaky and ((far > 12) and 0.2 or 1) or (far > 8) and 0.12 or (far > 4.5) and 0.3 or 1
         if st.lead == "ME" and not (toward < -4 and far > 3) then
             wait = (far > 4.5) and Fly.STAB.wait or Fly.STAB.waitLow
         end
@@ -16382,9 +16398,9 @@ D.FAR    = 60      -- further away than this they're not in the fight
 D.POINTS = 20      -- a path is measured in this many pieces
 D.BUILTIN = { R15 = { "522638767", "522635514", idle = "507766388" }, R6 = { "129967478", "129967390", idle = "180435571" } }     -- Roblox's own sword moves, and standing
 D.LIMIT = { size = { 14, 120 }, dist = { 4.6, 30 }, lean = { 0, 2 }, leap = { 5.8, 25 }, rushRate = { 2, 20 },
-    dodgeDist = { 2, 25 }, attackSpeed = { 0.1, 5 }, up = { 3, 100 }, rise = { 2, 20 }, speed = { 40, Air.FAST and Air.MAX or 300 } }
+    dodgeDist = { 2, 25 }, attackSpeed = { 0.1, 5 }, up = { 3, 100 }, speed = { 40, Air.FAST and Air.MAX or 300 } }
 D.SAVED = { "key", "speed", "dist", "lean", "leap", "give", "camSmooth", "size", "showBox", "rush", "rushRate",
-    "attackKey", "attackId", "attackSpeed", "dodgeDist", "auto", "theirIds", "airKey", "up", "rise" }
+    "attackKey", "attackId", "attackSpeed", "dodgeDist", "auto", "theirIds", "airKey", "up" }
 D.RUSH = { OFF = true, BOTH = true, ME = true }
 
 -- typing in a text box or the chat bar
@@ -16675,6 +16691,7 @@ function D.letGo()
     end
     if R.air then                                                      -- FLY has you again
         if Fly.enabled and Fly.root == R.root then Fly.takeBack(R.pos, R.gy + R.stand, R.yaw, R.pitch) end
+        pcall(function() R.root.AssemblyLinearVelocity, R.lv.VectorVelocity = ZERO, ZERO end)      -- its speed doesn't throw you
         return
     end
     if D.base and D.base.t then pcall(function() D.base.t:Stop(0.2) end) end
@@ -16765,7 +16782,7 @@ function D.bystanders()
     end
     local out = {}
     for _, r in ipairs(D.byList) do
-        if r ~= foe and r.Parent and math.abs(r.Position.Y - D.R.pos.Y) < (D.R.air and 9 + 2 * D.rise or 7) then table.insert(out, r) end
+        if r ~= foe and r.Parent and math.abs(r.Position.Y - D.R.pos.Y) < (D.R.air and 60 or 7) then table.insert(out, r) end
     end
     return out
 end
@@ -16899,7 +16916,7 @@ end
 -- each still lands.
 function D.cut(dir)
     local R = D.R
-    local c, firm = D.mark(R.pos)
+    local c, firm, hc = D.mark(R.pos)
     if not c then return nil end
     local here = D.flat(R.pos)
     local r0, a0 = D.polar(here - c)
@@ -16907,14 +16924,24 @@ function D.cut(dir)
     local budget = D.top() * (1 - D.RAMP) * time
     local r1 = math.max(D.dist * D.rnd(0.9, 1.12), D.NEAR + 1)
     if D.on then r1 = math.min(r1, D.size / 2) end
+    -- In the air it's the same cut. Only when they're well under or over you
+    -- (standing on the ground, say) does it go to their height and back. While
+    -- you both fly, the STABILIZER brings you level and the cuts stay level.
+    local lo, hi, off = 0, 0, 0
+    if R.air then
+        lo, hi = D.airRoom()
+        if firm and not (Fly.stab and Fly.st.up) and (hc < -3 or hc > D.leap + 3) then off = math.clamp(hc, math.max(lo, -45), math.min(hi, 45)) end
+    end
     local short, shortLen
     -- sweep: degrees round them, seen from above; right is up
     local function try(sweep, r, hop, stab)
         local a1 = a0 + math.rad(sweep)
         local p1, mid = D.around(c, r, a1), nil
         if stab then mid = D.around(c, D.NEAR, a0 + math.rad(sweep) / 2) * 2 - (here + p1) / 2 end
-        local mv = D.path(p1, c, firm, hop, mid)
-        if (mv.len > budget and not (short == nil or mv.len < shortLen)) or not D.room(p1, c, c, firm) or D.crowded(mv) then return nil end
+        if R.air then hop = math.clamp(R.h / 2 + hop, lo, hi) - R.h / 2 end
+        local mv = D.path(p1, c, firm, hop, mid, 0, hc)
+        if (mv.len > budget and not (short == nil or mv.len < shortLen)) or not D.room(p1, c, c, firm, false, 0, hc)
+            or D.crowded(mv) or (R.air and not D.open(mv)) then return nil end
         if mv.len <= budget then return mv end
         short, shortLen = mv, mv.len
     end
@@ -16929,10 +16956,15 @@ function D.cut(dir)
     local mv
     if dir == "LEFT" or dir == "RIGHT" then
         local s = (dir == "RIGHT") and 1 or -1
-        mv = tries({ 145 * s, 115 * s, 88 * s, 62 * s, 40 * s, 22 * s, 12 * s }, 0)
+        for _, sweep in ipairs({ 145, 115, 88, 62, 40, 22, 12 }) do
+            if off ~= 0 and math.abs(off) <= 20 and sweep > 60 then mv = tries({ sweep * s }, off - R.h / 2) end
+            mv = mv or tries({ sweep * s }, 0)
+            if mv then break end
+        end
     elseif dir == "UP" then
         D.way = -D.way
         local s, hop = D.way, math.max(D.leap, 5.8)
+        if off > 0 and off <= 20 then hop = hop + off end
         if not Workspace:Raycast(R.pos, UP * (hop + 3), S.rayParams()) then
             mv = tries({ s * D.rnd(155, 180), -s * D.rnd(155, 180) }, hop)
         end
@@ -16940,7 +16972,9 @@ function D.cut(dir)
     else
         D.way = -D.way
         local s = D.way
-        if r0 > D.dist + 4 then
+        if off ~= 0 then                                              -- down (or up) to them, and back
+            mv = tries({ s * D.rnd(18, 34), -s * D.rnd(18, 34), 0 }, off - R.h / 2, true)
+        elseif r0 > D.dist + 4 then
             mv = try(0, D.NEAR + 0.4, 0)                              -- far off: all the way in
         end
         mv = mv or tries({ s * D.rnd(18, 34), -s * D.rnd(18, 34), 0 }, 0, true) or try(0, math.max(r0 - budget * 0.9, D.NEAR + 0.4), 0) or tries({ s * 14 }, 0)
@@ -16948,54 +16982,6 @@ function D.cut(dir)
     mv = mv or short
     if not mv or mv.len < 0.5 then return nil end
     return D.go(mv, math.min(0.1, time))
-end
-
--- In the air a cut goes up and down too. LEFT and RIGHT slash past them from
--- high to low and back, UP goes over the top of them, DOWN dives under them.
--- Far below or above you, DOWN and UP go at them and out the other side.
-function D.airCut(dir)
-    local R = D.R
-    local c, firm, hc = D.mark(R.pos)
-    if not c then return nil end
-    local r0, a0 = D.polar(D.flat(R.pos) - c)
-    local time = math.clamp(D.gap * 0.85, 0.05, 0.5)
-    local budget = D.top() * (1 - D.RAMP) * time
-    local r1 = math.max(D.dist * D.rnd(0.9, 1.12), D.NEAR + 1)
-    if D.on then r1 = math.min(r1, D.size / 2) end
-    local lo, hi = D.airRoom()
-    D.way = -D.way
-    local s, tall = D.way, D.rise
-    local sweeps, h1, mid = { D.rnd(150, 180), 120, 85, 50, 24, 10 }, nil, nil      -- mid: how high you are half way
-    if dir == "UP" then
-        h1 = tall * D.rnd(0.7, 1)
-        mid = (hc > tall + 2) and hc - 1 or math.max(hc + D.leap, (R.h + h1) / 2 + 1.5)
-    elseif dir == "DOWN" then
-        h1 = -tall * D.rnd(0.7, 1)
-        mid = (hc < -tall - 2) and hc + 1 or math.min(hc - D.leap, (R.h + h1) / 2 - 1.5)
-    else
-        s = (dir == "RIGHT") and 1 or -1
-        sweeps = { 150, 120, 90, 64, 40, 22, 12 }
-        h1 = ((R.h > 1) and -1 or (R.h < -1) and 1 or D.way) * tall * D.rnd(0.45, 1)
-    end
-    if mid then mid = math.clamp(mid, math.max(lo, R.h - 45), math.min(hi, R.h + 45)) end
-    local short, shortLen
-    for _, sweep in ipairs(sweeps) do
-        for _, k in ipairs({ 1, 0.4 }) do
-            local e = math.clamp(h1 * k, lo, hi)
-            local hop = mid and (R.h + (mid - R.h) * ((k == 1) and 1 or 0.6)) - (R.h + e) / 2 or 0
-            for _, r in ipairs({ r1, math.max(r1 * 0.75, D.NEAR + 0.8), math.max(r0, D.NEAR + 0.6) }) do
-                local p1 = D.around(c, r, a0 + math.rad(sweep * s))
-                local mv = D.path(p1, c, firm, hop, nil, e, hc)
-                if (mv.len <= budget or not short or mv.len < shortLen) and D.room(p1, nil, c, firm, false, e, hc)
-                    and not D.crowded(mv) and D.open(mv) then
-                    if mv.len <= budget then return D.go(mv, math.min(0.1, time)) end
-                    short, shortLen = mv, mv.len
-                end
-            end
-        end
-    end
-    if not short or short.len < 0.5 then return nil end
-    return D.go(short, math.min(0.1, time))
 end
 
 -- ---------- TELEPORT RUSH ----------
@@ -17016,6 +17002,14 @@ function D.rushing()
     return npc or D.rate(D.theirs) >= D.rushRate                      -- an NPC raps your own notes
 end
 
+-- in the air: nothing solid between here and there (on the ground D.room has looked)
+function D.free(p, h)
+    local R = D.R
+    if not R.air then return true end
+    local v = Vector3.new(p.X, R.gy + R.stand + h, p.Z) - R.pos
+    return v.Magnitude < 0.1 or not Workspace:Raycast(R.pos, v + v.Unit * 1.5, S.rayParams())
+end
+
 -- gone, and there again: the arrow says which side of them. UP is over them, dropping in.
 D.BLINK = { LEFT = { -150, -70 }, RIGHT = { 70, 150 }, UP = { 140, 220 }, DOWN = { -40, 40 } }
 function D.blink(dir)
@@ -17023,41 +17017,18 @@ function D.blink(dir)
     local c, firm, hc = D.mark(R.pos)
     if not c then return false end
     local _, a0 = D.polar(D.flat(R.pos) - c)
-    if R.air then return D.airBlink(dir, c, firm, hc, a0) end
     local range = D.BLINK[dir] or D.BLINK.DOWN
     for i = 1, 14 do
         local a = a0 + math.rad((i <= 9) and D.rnd(range[1], range[2]) or D.rnd(0, 360))
         local r = D.rnd(D.NEAR + 1.4, math.max(math.min(D.dist * 1.1, D.size / 2), D.NEAR + 2))
         local p, near = D.around(c, r, a), D.around(c, math.max(r - 1.4, D.NEAR + 0.1), a)
-        if D.room(p, c, c, firm) and D.room(near, c, c, firm) then
-            R.h = (dir == "UP") and not Workspace:Raycast(R.pos, UP * 8, S.rayParams()) and 5 or 0
-            R.gy = S.floorY(Vector3.new(p.X, R.gy + 1, p.Z), 4, 8) or R.gy
+        local h = (dir == "UP") and not Workspace:Raycast(R.pos, UP * 8, S.rayParams()) and 5 or 0
+        if D.room(p, c, c, firm, false, h, hc) and D.room(near, c, c, firm, false, 0, hc) and D.free(p, h) then
+            R.h = h
+            if not R.air then R.gy = S.floorY(Vector3.new(p.X, R.gy + 1, p.Z), 4, 8) or R.gy end
             R.pos = Vector3.new(p.X, R.gy + R.stand + R.h, p.Z)
             R.yaw, R.jumped = math.atan2(p.X - c.X, p.Z - c.Z), true
-            D.go(D.path(near, c, firm, 0), 0.09)                      -- one short step in, so you never land dead still
-            return true
-        end
-    end
-    return false
-end
-
--- the same in the air: UP is over them, DOWN under them
-function D.airBlink(dir, c, firm, hc, a0)
-    local R = D.R
-    local range, lo, hi = D.BLINK[dir] or D.BLINK.DOWN, D.airRoom()
-    for i = 1, 14 do
-        local a = a0 + math.rad((i <= 9) and D.rnd(range[1], range[2]) or D.rnd(0, 360))
-        local r = D.rnd(D.NEAR + 1.4, math.max(math.min(D.dist * 1.1, D.size / 2), D.NEAR + 2))
-        local h = D.rise * ((dir == "UP") and D.rnd(0.6, 1) or (dir == "DOWN") and -D.rnd(0.6, 1) or D.rnd(-0.6, 0.6))
-        h = math.clamp(h, lo, hi)
-        local p, near = D.around(c, r, a), D.around(c, math.max(r - 1.4, D.NEAR + 0.1), a)
-        local at = Vector3.new(p.X, R.gy + R.stand + h, p.Z)
-        local v = at - R.pos
-        if D.room(p, nil, c, firm, false, h, hc) and D.room(near, nil, c, firm, false, h * 0.8, hc)
-            and not (v.Magnitude > 0.1 and Workspace:Raycast(R.pos, v + v.Unit * 1.5, S.rayParams())) then
-            R.h, R.pos, R.jumped = h, at, true
-            R.yaw = math.atan2(p.X - c.X, p.Z - c.Z)
-            D.go(D.path(near, c, firm, 0, nil, h * 0.8, hc), 0.09)
+            D.go(D.path(near, c, firm, 0, nil, 0, hc), 0.09)          -- one short step in, so you never land dead still
             return true
         end
     end
@@ -17085,8 +17056,7 @@ function D.note(dir)
     end
     R.lastT, R.free, R.stay = now, nil, -10
     if D.rushing() and D.blink(dir) then return end
-    local cut = R.air and D.airCut or D.cut
-    if not cut(dir) then R.leanV = R.leanV + D.flat(R.root.CFrame.LookVector) * 6 end      -- no room at all: just a jab
+    if not D.cut(dir) then R.leanV = R.leanV + D.flat(R.root.CFrame.LookVector) * 6 end      -- no room at all: just a jab
 end
 
 -- They hit one: a step back, unless you're moving yourself
@@ -24613,18 +24583,16 @@ function F.buildTab_Body(pages)
     help("Click one to try it. LEFT and RIGHT cut past them to their other side, UP leaps over them, DOWN goes in and back out. Fast notes make shorter cuts. Walk whenever you're not playing.", 38)
 
     section("AERIAL", C(120,220,255))
-    help("The same up in the sky. LEFT and RIGHT slash past them from high to low and back, UP goes over the top of them, DOWN dives under them. Space takes you up, Left Ctrl down. When you're flying already (FLY tab), BODY MOVEMENT works up there too.", 38)
+    help("The same moves up in the sky: LEFT and RIGHT cut past them, UP leaps over them and lands behind, DOWN goes in and back out. Far below you? The cuts go down to them. Space takes you up, Left Ctrl down. When you're flying already (FLY tab), it works up there too.", 38)
     local airBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,250,0,32), OFF, nil, 12)
     airBtn.MouseButton1Click:Connect(function() D.aerial() end)
     F.makeLabel(pg, "KEY", UDim2.new(0,266,0,y), UDim2.new(0,30,0,32), C(160,160,160), Enum.TextXAlignment.Left, 10)
     F.bodyKeyBtn(pg, D, "airKey", UDim2.new(0,298,0,y), UDim2.new(0,98,0,32))
     y = y + 38
     slider(8, "up", "HOW HIGH YOU GO UP (studs)", 5, 60, "%.0f")
-    slider(206, "rise", "UP AND DOWN IN A CUT (studs)", 2, 14, "%.1f")
-    y = y + 40
-    local stabBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,388,0,26), OFF, nil, 9)
+    local stabBtn = F.makeBtn(pg, "", UDim2.new(0,206,0,y+2), UDim2.new(0,190,0,28), OFF, nil, 10)
     stabBtn.MouseButton1Click:Connect(function() Fly.setStab(not Fly.stab) end)
-    y = y + 30
+    y = y + 40
     help("STABILIZER: go up or down and you two stay level. If they run the script, theirs brings them along with you and yours brings you along with them. If they don't, it can't lift them: in the air you come back to their height, and when they're on the ground you keep yours.", 38)
 
     section("THE CUTS", C(255,150,70))
