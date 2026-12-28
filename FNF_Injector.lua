@@ -23,6 +23,22 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.38.0
+      * NEW: LOOK AT OPPONENT (BINDS, key H). Your body stays turned to your
+        opponent, walking or standing, so a rap battle stays face to face.
+      * NEW: BLOCK (BINDS, hold the comma key), with your own animation. You
+        stand your ground, and what they throw at you only slides you back.
+      * NEW: BOUNCE (MOVEMENT, Page Up). You jump on the beat of the song and
+        slam down right on it, with TAP BPM. You can walk meanwhile, and with
+        BODY MOVEMENT on your notes still cut.
+      * NEW: ORBIT (MOVEMENT, Page Down). You two circle each other in the
+        air, and every note smashes you together and throws you back out.
+      * NEW: YOUR ANIMATIONS (COPY). Do an emote and its ID comes up on your
+        screen with a COPY button. The COPY tab keeps the list.
+      * COPY: another player's emotes show up in their list too now, and EXACT
+        ANIMS copies them. Roblox plays emotes on the same layer as walking,
+        so they were left out.
+
     v7.37.1
       * AERIAL: your notes do the same moves up there as on the ground. LEFT
         and RIGHT slice past them to their other side, UP leaps over them and
@@ -733,6 +749,13 @@ local F = {}
 -- ============================================================
 F.alive = true     -- every background loop runs `while F.alive`
 F.owned = {}       -- connections and instances this copy created
+F.myAnims = {}     -- the Animations it made itself: YOUR ANIMATIONS (COPY tab) leaves those out
+
+function F.newAnim()
+    local a = Instance.new("Animation")
+    F.myAnims[a] = true
+    return a
+end
 
 -- Remember a connection or an instance so unload can clean it up.
 -- Returns what it was given, so it wraps any expression in place.
@@ -842,7 +865,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.37.1"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.38.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1245,8 +1268,23 @@ F.Body = {
     airKey = "N",          -- takes you up, and lands you again
     up     = 14,           -- studs it takes you up
 
+    -- LOOK AT OPPONENT and BLOCK (BINDS tab)
+    look = false, lookKey = "H",
+    blockKey = "Comma", blockId = "",      -- held down: you block
+
+    -- BOUNCE: a jump on every beat (the BPM on BINDS)
+    bounceKey = "PageUp",
+    hopHeight = 4,         -- studs
+    hopEvery  = 1,         -- beats from one landing to the next: 0.5, 1, 2 or 4
+
+    -- ORBIT: round each other in the air, and every note is a smash
+    orbitKey  = "PageDown",
+    orbitDist = 12,        -- studs between the two of you
+    orbitTime = 3,         -- seconds once round
+
     -- live
     tookOn = false, starting = false,
+    bounce = false, takeT = -10, orb = nil, guard = nil, gd = nil, lk = nil, pressT = -10, syncBpm = nil,
     R = nil, box = nil, boxParts = nil, noteT = -10, theirT = -10, gap = 0.6, mine = {}, theirs = {},
     atkT = -10, dodgeT = -10, autoT = -10, way = 1, lastAnim = nil, base = nil, act = nil,
     camAt = nil, camBase = nil, camHum = nil, bound = false, conn = nil, pulls = {}, pullSaid = false,
@@ -3129,8 +3167,12 @@ function Keys.rows()
     add(Keys.beatKey, "Beat zoom")
     add(F.Body.key, "Body movement")
     add(F.Body.airKey, "Aerial movement")
+    add(F.Body.bounceKey, "Bounce")
+    add(F.Body.orbitKey, "Orbit")
     add(F.Body.attackKey, "Attack")
     add(Pose.dodgeKey, "Dodge")
+    add(F.Body.blockKey, "Block (hold)")
+    add(F.Body.lookKey, "Look at opponent")
     add(Notes.key, "Hold streaks")
     add(Result.winKey, "Win")
     add(Result.loseKey, "Lose")
@@ -3545,7 +3587,7 @@ function Save.collect()
 
         idle = { id = Idle.id, auto = Idle.auto },
         copy = { walkToo = Copy.walkToo, sync = Copy.sync, speed = Copy.speed, into = Copy.into,
-                 mode = Copy.mode, swapLR = Copy.swapLR, learned = Copy.learned },
+                 mode = Copy.mode, swapLR = Copy.swapLR, learned = Copy.learned, logPop = F.Log.pop },
 
         menu = { auto = Menu.auto, scale = Menu.scale, rain = Menu.rain },
 
@@ -3819,6 +3861,7 @@ function Save.apply(d, silentUi)
         end
         Copy.learned = learned
         Copy.speed = F.sliderFree(Copy.speed, 0.25) or 1
+        if type(d.copy) == "table" and type(d.copy.logPop) == "boolean" then F.Log.pop = d.copy.logPop end
     end)
     sec("hold",    function() copyInto(Hold, d.hold) end)
     sec("pose",    function() copyInto(Pose, d.pose, { cache = true, owner = true }) end)
@@ -5237,7 +5280,7 @@ function Ride.lock()
     -- turning you or tripping over at speed.
     Ride.wasAnchored = root.Anchored
     root.Anchored = false
-    Ride.savedAutoRotate = hum.AutoRotate
+    Ride.savedAutoRotate = F.Body.turnWas(hum)
     hum.AutoRotate = false
     Ride.savedStates = {}
     for _, st in ipairs({ Enum.HumanoidStateType.FallingDown, Enum.HumanoidStateType.Ragdoll,
@@ -5970,7 +6013,7 @@ function Fly.start()
     lv.Parent = root
 
     Fly.root, Fly.hum, Fly.att, Fly.lv = root, hum, att, lv
-    Fly.savedAuto = hum.AutoRotate
+    Fly.savedAuto = F.Body.turnWas(hum)
     hum.AutoRotate = false
     hum.PlatformStand = true
     Fly.home = root.Position + Vector3.new(0, floating and 0 or 2, 0)     -- a little lift-off (FLOAT has its own way up)
@@ -6421,7 +6464,7 @@ function Air.track()
     if Air.tracks[key] then return Air.tracks[key] end
     local anim
     if id ~= "" then
-        anim = Instance.new("Animation")
+        anim = F.newAnim()
         anim.AnimationId = "rbxassetid://" .. id
     else
         local animate = character and character:FindFirstChild("Animate")
@@ -8572,7 +8615,7 @@ function Fall.playAnim()
     local anim
     local id = tostring(Fall.anim or ""):match("%d+")
     if id then
-        anim = Instance.new("Animation")
+        anim = F.newAnim()
         anim.AnimationId = "rbxassetid://" .. id
     else
         -- your character's own (Roblox's), so it plays in any game
@@ -8899,7 +8942,7 @@ function Fall.start()
     lv.Parent = root
 
     Fall.root, Fall.hum, Fall.att, Fall.lv = root, hum, att, lv
-    Fall.savedAuto = hum.AutoRotate
+    Fall.savedAuto = F.Body.turnWas(hum)
     hum.AutoRotate = false
     hum.PlatformStand = true
     Fall.stand = Fall.standHeight(hum, root)
@@ -9619,7 +9662,7 @@ function S.loadAnims(R)
     T.hang  = own("swimidle", "SwimIdle") or T.fall or T.idle
     local id = tostring(S.ids[R.kind] or ""):match("%d+")
     if id then
-        local a = Instance.new("Animation")
+        local a = F.newAnim()
         a.AnimationId = "rbxassetid://" .. id
         local t = load(a)
         if t then
@@ -10170,7 +10213,7 @@ function S.play(what)
     local look = S.flat(root.CFrame.LookVector, P.dir)
     local R = {
         what = what, kind = kind, P = P, segs = {}, i = 1, t = 0, u = 0, go = false,
-        root = root, hum = hum, att = att, lv = lv, auto = hum.AutoRotate,
+        root = root, hum = hum, att = att, lv = lv, auto = F.Body.turnWas(hum),
         pos = root.Position, vel = ZERO, look = look, face = CFrame.lookAt(ZERO, look),
         cam = S.cam, shake = 0, solid = {}, camSide = 1, hidUi = hidUi,
     }
@@ -11805,7 +11848,7 @@ function Result.loadTrack(customId, slot)
     end
     if not id then return nil end
     local ok, t = pcall(function()
-        local a = Instance.new("Animation")
+        local a = F.newAnim()
         a.AnimationId = id
         return animator:LoadAnimation(a)
     end)
@@ -12964,7 +13007,7 @@ function F.getTrack(assetId, looped)
     local t = Pose.cache[ck]
     if t then return t end
     local ok, res = pcall(function()
-        local anim = Instance.new("Animation")
+        local anim = F.newAnim()
         anim.AnimationId = "rbxassetid://" .. assetId
         local tr = animator:LoadAnimation(anim)
         tr.Priority = PRIORITY
@@ -13195,7 +13238,7 @@ function F.updatePreviewAnimation(assetId, label)
     if F.refreshStatusUI then F.refreshStatusUI() end
     if not previewAnimator or not assetId or assetId == "" then return end
     local ok, result = pcall(function()
-        local anim = Instance.new("Animation")
+        local anim = F.newAnim()
         anim.AnimationId = "rbxassetid://"..assetId
         local t = previewAnimator:LoadAnimation(anim)
         t.Priority = Enum.AnimationPriority.Action
@@ -13858,13 +13901,34 @@ function Copy.isMove(track)
         or p == Enum.AnimationPriority.Movement
 end
 
+-- Standing, walking, jumping and so on? Emotes play on the same layer (Core),
+-- so for that one it goes by what the character's Animate script uses.
+function Copy.isWalk(track, char)
+    local p = track.Priority
+    if p == Enum.AnimationPriority.Idle or p == Enum.AnimationPriority.Movement then return true end
+    if p ~= Enum.AnimationPriority.Core then return false end
+    local L, id = F.Log, Copy.idOf(track)
+    if not id or L.IDS[id] then return true end
+    local an = char and char:FindFirstChild("Animate")
+    for _, v in ipairs(an and an:GetChildren() or {}) do
+        if L.MOVES[v.Name:lower()] then
+            for _, a in ipairs(v:GetChildren()) do
+                if a:IsA("Animation") and a.AnimationId:match("%d+") == id then return true end
+            end
+        end
+    end
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local v = root and root.AssemblyLinearVelocity
+    return v ~= nil and v.X * v.X + v.Z * v.Z > 9                      -- a walk of the game's own
+end
+
 function Copy.myTrack(id)
     if not animator then return nil end
     if Copy.tracksFor ~= animator then Copy.tracks, Copy.tracksFor = {}, animator end
     local tr = Copy.tracks[id]
     if tr then return tr end
     local ok, t = pcall(function()
-        local a = Instance.new("Animation")
+        local a = F.newAnim()
         a.AnimationId = "rbxassetid://" .. id
         return animator:LoadAnimation(a)
     end)
@@ -13878,9 +13942,202 @@ function Copy.redraw()
     Copy.redrawQueued = true
     task.delay(0.1, function()
         Copy.redrawQueued = false
+        pcall(F.Log.repaint)
         if Copy.refresh then pcall(Copy.refresh) end
         if Fly.paintCopy then pcall(Fly.paintCopy) end
     end)
+end
+
+-- ============================================================
+--  YOUR ANIMATIONS (COPY tab): what your own character plays, with the
+--  IDs, so you can copy one instead of typing it over. A new one shows
+--  on your screen as well. This script's own poses are left out.
+-- ============================================================
+F.Log = {
+    pop = true,      -- show it on screen
+    seen = {},       -- newest first: { id, name, length, count, popT }
+    conn = nil, refresh = nil, card = nil, cardName = nil, cardId = nil, gen = 0,
+    -- what Animate calls the ones that aren't emotes, and Roblox's own IDs for them
+    MOVES = { idle = true, walk = true, run = true, jump = true, fall = true, climb = true, sit = true, swim = true,
+        swimidle = true, toolnone = true, toolslash = true, toollunge = true, mood = true, pose = true },
+    IDS = {},
+}
+for id in ("507766388 507766666 507766951 507777826 507767714 507784897 507785072 507765000 507767968 507765644 "
+    .. "2506281703 507768375 913376220 913384386 913389285 913402848 180435571 180435792 180426354 125750702 180436148 "
+    .. "180436334 178130996 182393478"):gmatch("%d+") do F.Log.IDS[id] = true end
+
+function F.Log.watch(animr)
+    local L = F.Log
+    if L.conn then L.conn:Disconnect(); L.conn = nil end
+    if not animr then return end
+    L.conn = F.own(animr.AnimationPlayed:Connect(function(tr)
+        local ok, err = pcall(L.onPlayed, tr)
+        if not ok then F.log("your animations: " .. tostring(err)) end
+    end))
+end
+
+function F.Log.onPlayed(track)
+    local L, id = F.Log, Copy.idOf(track)
+    if not id or id == "0" or F.myAnims[track.Animation] or Copy.isWalk(track, character) then return end
+    local now, e = os.clock(), nil
+    for i, s in ipairs(L.seen) do
+        if s.id == id then e = table.remove(L.seen, i); break end
+    end
+    if not e then
+        local nm = track.Animation.Name
+        if nm:lower():match("^animation%d*$") then nm = "" end
+        e = { id = id, name = nm, length = 0, count = 0, popT = -100 }
+        Copy.lookupName(id)
+    end
+    e.count = e.count + 1
+    table.insert(L.seen, 1, e)
+    while #L.seen > 30 do table.remove(L.seen) end
+    task.delay(1, function()                                           -- it has a length once it's loaded
+        pcall(function() if track.Length > 0 then e.length = track.Length; Copy.redraw() end end)
+    end)
+    -- not in the middle of a song, and not over and over for the same one
+    if L.pop and next(F.heldRows) == nil and now - e.popT > 15 then
+        e.popT = now
+        L.show(e)
+    end
+    Copy.redraw()
+end
+
+function F.Log.copy(id)
+    if Save.api.clip and pcall(Save.api.clip, id) then
+        F.notify("Copied " .. id, "success")
+    else
+        F.notify("Your executor can't copy for you. Click the number, press Ctrl+A and Ctrl+C", "warn")
+    end
+end
+
+-- the ID in a box you can select it in, and COPY next to it
+function F.Log.idBox(parent, id, x, y)
+    local box = F.makeBox(parent, UDim2.new(0,x,0,y), UDim2.new(0,112,0,20), "", id)
+    box.TextEditable = false
+    box.TextXAlignment = Enum.TextXAlignment.Left
+    local b = F.makeBtn(parent, "COPY", UDim2.new(0,x+116,0,y), UDim2.new(0,46,0,20), Color3.fromRGB(0,180,230), nil, 9)
+    b.MouseButton1Click:Connect(function() F.Log.copy(id) end)
+end
+
+function F.Log.hide()
+    local L = F.Log
+    if L.card then L.card:Destroy() end
+    L.card, L.cardName, L.cardId = nil, nil, nil
+end
+
+function F.Log.show(e)
+    local L = F.Log
+    local sg = notifyContainer and notifyContainer.Parent
+    if not sg then return end
+    L.hide()
+    local card = Instance.new("Frame")
+    card.Name = "FNFYourAnimation"
+    card.Size, card.Position = UDim2.new(0,260,0,58), UDim2.new(1,-270,0.6,0)
+    card.BackgroundColor3, card.BackgroundTransparency, card.BorderSizePixel = Funk.PANEL, 0.06, 0
+    card.Parent = sg
+    F.uiCorner(card, UDim.new(0,4))
+    local edge = Instance.new("UIStroke")
+    edge.Color, edge.Thickness = Color3.fromRGB(80,200,255), 1.5
+    edge.Parent = card
+    local nm = F.makeLabel(card, "You played: " .. Copy.nameOf(e), UDim2.new(0,10,0,6), UDim2.new(1,-46,0,18),
+        Color3.fromRGB(242,240,255), Enum.TextXAlignment.Left, 11)
+    nm.TextTruncate = Enum.TextTruncate.AtEnd
+    L.idBox(card, e.id, 10, 30)
+    local x = F.makeBtn(card, "X", UDim2.new(1,-30,0,6), UDim2.new(0,22,0,20), Color3.fromRGB(120,40,40), nil, 10)
+    x.MouseButton1Click:Connect(L.hide)
+    L.card, L.cardName, L.cardId, L.gen = card, nm, e, L.gen + 1
+    local gen = L.gen
+    task.delay(9, function() if gen == L.gen then L.hide() end end)
+end
+
+-- a name came in, or something was played
+function F.Log.repaint()
+    local L = F.Log
+    if L.card and L.card.Parent then L.cardName.Text = "You played: " .. Copy.nameOf(L.cardId) end
+    if L.refresh then L.refresh() end
+end
+
+-- its section on the COPY tab. Returns the y the next one starts at
+function F.Log.build(pg, y)
+    local C = Color3.fromRGB
+    local L = F.Log
+    local t = F.makeLabel(pg, "🎬 YOUR ANIMATIONS", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,22), C(80,200,255), Enum.TextXAlignment.Left, 14)
+    t.Font = Enum.Font.GothamBlack
+    y = y + 24
+    local h = F.makeLabel(pg, "Do an emote and it shows up here with its ID, newest on top. COPY puts the ID on your clipboard, so there's no number to type wrong. ▷ plays it, ★ saves it, and ◀ ▼ ▲ ▶ make that note play it.",
+        UDim2.new(0,8,0,y), UDim2.new(1,-16,0,38), C(130,130,150), Enum.TextXAlignment.Left, 9)
+    h.TextWrapped, h.TextYAlignment = true, Enum.TextYAlignment.Top
+    y = y + 42
+    local popBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,258,0,26), C(35,35,55), nil, 9)
+    local wipe = F.makeBtn(pg, "CLEAR LIST", UDim2.new(0,272,0,y), UDim2.new(0,124,0,26), C(120,40,40), nil, 9)
+    y = y + 32
+    local list = Instance.new("ScrollingFrame")
+    list.Size, list.Position = UDim2.new(1,-16,0,150), UDim2.new(0,8,0,y)
+    list.BackgroundColor3, list.BackgroundTransparency = C(18,18,26), 0.2
+    list.BorderSizePixel, list.ScrollBarThickness = 0, 3
+    list.CanvasSize, list.AutomaticCanvasSize = UDim2.new(0,0,0,0), Enum.AutomaticSize.Y
+    list.Parent = pg
+    F.uiCorner(list)
+    local lay = Instance.new("UIListLayout")
+    lay.Padding, lay.SortOrder = UDim.new(0,4), Enum.SortOrder.LayoutOrder
+    lay.Parent = list
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop, pad.PaddingLeft, pad.PaddingRight = UDim.new(0,4), UDim.new(0,4), UDim.new(0,4)
+    pad.Parent = list
+    y = y + 158
+
+    L.refresh = function()
+        if not list.Parent then return end
+        popBtn.Text = L.pop and "SHOW IT ON SCREEN WHEN I DO ONE: ON" or "SHOW IT ON SCREEN WHEN I DO ONE: OFF"
+        popBtn.BackgroundColor3 = L.pop and C(60,190,120) or C(35,35,55)
+        local typing = UserInputService:GetFocusedTextBox()
+        if typing and typing:IsDescendantOf(list) then return end      -- you're selecting one: it stays put
+        for _, c in ipairs(list:GetChildren()) do
+            if c:IsA("GuiObject") then c:Destroy() end
+        end
+        if #L.seen == 0 then
+            F.makeLabel(list, "Nothing yet: do an emote (the emote wheel, /e dance, or the game's own)", UDim2.new(0,0,0,0),
+                UDim2.new(1,-8,0,22), C(130,130,150), Enum.TextXAlignment.Left, 9)
+        end
+        for i, e in ipairs(L.seen) do
+            local card = Instance.new("Frame")
+            card.Size = UDim2.new(1,-8,0,46)
+            card.BackgroundColor3, card.BackgroundTransparency = C(28,26,40), 0.3
+            card.BorderSizePixel, card.LayoutOrder = 0, i
+            card.Parent = list
+            F.uiCorner(card, UDim.new(0,6))
+            local text = Copy.nameOf(e)
+            if e.length > 0 then text = text .. string.format("  ·  %.2fs", e.length) end
+            local nm = F.makeLabel(card, text, UDim2.new(0,8,0,3), UDim2.new(1,-204,0,18), C(235,235,245), Enum.TextXAlignment.Left, 10)
+            nm.TextTruncate = Enum.TextTruncate.AtEnd
+            L.idBox(card, e.id, 8, 22)
+            local saved = Lib.animFind(e.id) ~= nil
+            local star = F.makeBtn(card, "★", UDim2.new(1,-190,0,9), UDim2.new(0,28,0,28),
+                saved and C(255,160,40) or C(45,40,70), saved and C(255,255,255) or C(200,190,120), 12)
+            star.MouseButton1Click:Connect(function()
+                if Lib.animFind(e.id) then Lib.animDrop(e.id) else Lib.animSave(e.id, Copy.nameOf(e), e.length) end
+            end)
+            local try = F.makeBtn(card, "▷", UDim2.new(1,-159,0,9), UDim2.new(0,28,0,28), C(45,40,70), nil, 12)
+            try.MouseButton1Click:Connect(function() Copy.try(e.id) end)
+            for k, dir in ipairs(ARROW_ORDER) do
+                local b = F.makeBtn(card, ARROW_SYMBOLS[dir], UDim2.new(1, -128 + (k-1) * 31, 0, 9), UDim2.new(0,28,0,28), C(30,28,44), ARROW_COLORS[dir].hit, 13)
+                b.MouseButton1Click:Connect(function() Copy.assign(e.id, dir, e.length) end)
+            end
+        end
+    end
+    popBtn.MouseButton1Click:Connect(function()
+        L.pop = not L.pop
+        if not L.pop then L.hide() end
+        L.refresh()
+    end)
+    wipe.MouseButton1Click:Connect(function()
+        L.seen = {}
+        L.refresh()
+    end)
+    L.refresh()
+    F.makeDivider(pg, y, C(255,80,180))
+    return y + 8
 end
 
 function Copy.markBad(id)
@@ -13913,12 +14170,12 @@ end
 function Copy.mirror(theirs)
     if not Copy.on or Copy.mode ~= "EXACT" or Copy.links[theirs] then return end
     local move = Copy.isMove(theirs)
-    if move and not Copy.walkToo then return end
+    if move and not Copy.walkToo and Copy.isWalk(theirs, Copy.target and Copy.target.Character) then return end
     local id = Copy.idOf(theirs)
     local mine = id and Copy.myTrack(id)
     if not mine then return end
     local ok = pcall(function()
-        -- their walk and idle sit on Roblox's movement layer, under your own
+        -- their walk, idle and emotes sit on Roblox's movement layer, under your own
         -- walk and idle; copied, they go up to the action layer so they show
         mine.Priority = move and Enum.AnimationPriority.Action or theirs.Priority
         mine.Looped = theirs.Looped
@@ -13988,13 +14245,14 @@ function Copy.remirror()
 end
 
 -- Puts one of their animations into one of your directions.
-function Copy.assign(id, dir)
-    if Copy.into == "THEIRS" then
+-- mine: how long it is, for one from your own list
+function Copy.assign(id, dir, mine)
+    if Copy.into == "THEIRS" and not mine then
         Copy.learn(Copy.target, id, dir)
         return
     end
     if Copy.into == "CUTTER" then
-        local len = 0
+        local len = mine or 0
         for _, e in ipairs(Copy.seen) do
             if e.id == id then len = e.length end
         end
@@ -14022,7 +14280,7 @@ function Copy.try(id)
     end)
 end
 
-function Copy.log(id, track)
+function Copy.log(id, track, emote)
     local e
     for i, s in ipairs(Copy.seen) do
         if s.id == id then e = table.remove(Copy.seen, i); break end
@@ -14040,7 +14298,7 @@ function Copy.log(id, track)
     while #Copy.seen > 30 do table.remove(Copy.seen) end
 
     -- FILL: their next different poses go into the waiting directions
-    if Copy.fill and #Copy.fill > 0 and not Copy.fillUsed[id] then
+    if Copy.fill and #Copy.fill > 0 and not Copy.fillUsed[id] and not emote then
         Copy.fillUsed[id] = true
         Copy.assign(id, table.remove(Copy.fill, 1))
         if #Copy.fill == 0 then
@@ -14062,7 +14320,7 @@ end
 function Copy.onPlayed(track)
     local id = Copy.idOf(track)
     if not id then return end
-    if not Copy.isMove(track) then Copy.log(id, track) end
+    if not Copy.isWalk(track, Copy.target and Copy.target.Character) then Copy.log(id, track, Copy.isMove(track)) end
     if Copy.calibStep(Copy.target, track, id) then return end
     if Copy.mode == "ARROWS" then Copy.arrow(track, id) else Copy.mirror(track) end
 end
@@ -14556,7 +14814,7 @@ function Copy.npcTrack(id, looped)
     local key = id .. (looped and ":L" or ":O")
     if N.tracks[key] then return N.tracks[key] end
     local ok, tr = pcall(function()
-        local a = Instance.new("Animation")
+        local a = F.newAnim()
         a.AnimationId = id:match("^%d+$") and ("rbxassetid://" .. id) or id
         local t = (id == Cut.built.id) and Cut.built.load(N.animr, id) or N.animr:LoadAnimation(a)
         t.Looped = looped and true or false
@@ -14664,7 +14922,7 @@ function Copy.npcStart(model)
 
     N.model, N.clone, N.root = model, clone, croot
     F.Body.say()
-    N.pos, N.lift = croot.Position, 0
+    N.pos, N.lift, N.off = croot.Position, 0, nil
     local lv = croot.CFrame.LookVector
     N.yaw = math.atan2(-lv.X, -lv.Z)
     N.animr = chum:FindFirstChildOfClass("Animator") or Instance.new("Animator", chum)
@@ -14878,8 +15136,14 @@ function Copy.npcStep(dt)
     end
     -- FACE YOU: it turns to you where it stopped
     local me = character and character:FindFirstChild("HumanoidRootPart")
+    local moved = N.off                                                -- ORBIT: how far it is from its spot
+    if N.off and not F.Body.orb then                                   -- over: back to it
+        N.off = N.off * math.exp(-dt * 5)
+        if N.off.Magnitude < 0.02 then N.off = nil end
+    end
+    local spot = N.off and N.pos + N.off or N.pos
     if N.faceYou and me and N.root then
-        local d = me.Position - N.pos
+        local d = me.Position - spot
         if d.X * d.X + d.Z * d.Z > 0.01 then
             local want = math.atan2(-d.X, -d.Z)
             local diff = (want - N.yaw + math.pi) % (2 * math.pi) - math.pi
@@ -14896,8 +15160,8 @@ function Copy.npcStep(dt)
     local lifted = N.lift ~= 0 or up ~= 0
     N.lift = N.lift + math.clamp((up - N.lift) * (1 - math.exp(-dt * 6)), -60 * dt, 60 * dt)
     if up == 0 and N.lift < 0.02 then N.lift = 0 end
-    if N.root and ((N.faceYou and me) or lifted) then
-        N.root.CFrame = CFrame.new(N.pos + Vector3.new(0, N.lift, 0)) * CFrame.Angles(0, N.yaw, 0)
+    if N.root and ((N.faceYou and me) or lifted or moved) then
+        N.root.CFrame = CFrame.new(spot + Vector3.new(0, N.lift, 0)) * CFrame.Angles(0, N.yaw, 0)
     end
 end
 
@@ -15256,7 +15520,7 @@ end
 -- one while the game hasn't got it.
 function Cut.built.load(animr, id)
     local B = Cut.built
-    local a = Instance.new("Animation")
+    local a = F.newAnim()
     a.AnimationId = "rbxassetid://" .. id
     local real = animr:LoadAnimation(a)
     if tostring(id) ~= B.id or B.plays then return real end
@@ -15475,7 +15739,7 @@ function F.cutterTrackFor(id, press)
     -- swapped it): pick up the one your character has now
     if animator and not animator.Parent and character and character.Parent then
         local a = F.getAnimator(character)
-        if a then animator = a; pcall(Hold.watch, a) end
+        if a then animator = a; pcall(Hold.watch, a); pcall(F.Log.watch, a) end
     end
     if not animator then return nil end
 
@@ -16396,11 +16660,15 @@ D.RAMP   = 0.2     -- the part of a move spent speeding up, and slowing down
 D.LINGER = 0.9     -- seconds after the last move until your body is yours again
 D.FAR    = 60      -- further away than this they're not in the fight
 D.POINTS = 20      -- a path is measured in this many pieces
-D.BUILTIN = { R15 = { "522638767", "522635514", idle = "507766388" }, R6 = { "129967478", "129967390", idle = "180435571" } }     -- Roblox's own sword moves, and standing
+-- Roblox's own sword moves, standing, and an arm held out in front (BLOCK without an animation of yours)
+D.BUILTIN = { R15 = { "522638767", "522635514", idle = "507766388", block = "507768375" },
+    R6 = { "129967478", "129967390", idle = "180435571", block = "182393478" } }
 D.LIMIT = { size = { 14, 120 }, dist = { 4.6, 30 }, lean = { 0, 2 }, leap = { 5.8, 25 }, rushRate = { 2, 20 },
-    dodgeDist = { 2, 25 }, attackSpeed = { 0.1, 5 }, up = { 3, 100 }, speed = { 40, Air.FAST and Air.MAX or 300 } }
+    dodgeDist = { 2, 25 }, attackSpeed = { 0.1, 5 }, up = { 3, 100 },
+    hopHeight = { 1, 20 }, hopEvery = { 0.5, 4 }, orbitDist = { 8, 40 }, orbitTime = { 0.8, 12 }, speed = { 40, Air.FAST and Air.MAX or 300 } }
 D.SAVED = { "key", "speed", "dist", "lean", "leap", "give", "camSmooth", "size", "showBox", "rush", "rushRate",
-    "attackKey", "attackId", "attackSpeed", "dodgeDist", "auto", "theirIds", "airKey", "up" }
+    "attackKey", "attackId", "attackSpeed", "dodgeDist", "auto", "theirIds", "airKey", "up",
+    "look", "lookKey", "blockKey", "blockId", "bounceKey", "hopHeight", "hopEvery", "orbitKey", "orbitDist", "orbitTime" }
 D.RUSH = { OFF = true, BOTH = true, ME = true }
 
 -- typing in a text box or the chat bar
@@ -16432,12 +16700,15 @@ function D.load(t, old)
         end
     end
     if not D.RUSH[D.rush] then D.rush = "BOTH" end
+    if not (D.hopEvery == 0.5 or D.hopEvery == 1 or D.hopEvery == 2) then D.hopEvery = (D.hopEvery > 2) and 4 or 1 end
+    if D.look then D.bind() end
     D.drawBox()
     D.say()
 end
 
 function D.say()
     if D.refreshUI then pcall(D.refreshUI) end
+    if D.paintLook then pcall(D.paintLook) end
 end
 
 -- ---------- sums ----------
@@ -16465,7 +16736,7 @@ end
 function D.flying()
     return Fly.enabled and Fly.home ~= nil and not (Air.on or Fly.tug.on or Fly.float.on)
 end
-function D.inAir() return D.on and D.flying() end
+function D.inAir() return (D.on or D.orb ~= nil) and D.flying() end
 
 -- who you move around: flying, the one you picked in FLY WITH comes first
 function D.foe()
@@ -16476,25 +16747,34 @@ function D.foe()
     return S.foe()
 end
 
--- AERIAL: up you go, and your notes cut in the air. Again, and you land.
-function D.aerial()
-    if D.inAir() then
-        local off = D.tookOn
-        Fly.stop()
-        if off then D.setOn(false, true) end
-        return
-    end
+-- up you go, unless you're flying already
+function D.takeOff()
     if Fly.enabled then
         if Air.on then Air.stop("aerial movement instead") end
         if Fly.tug.on then Fly.tugStop("aerial movement instead") end
         if Fly.float.on then Fly.floatEnd() end
-    else
-        D.starting = true
-        local ok, up = pcall(Fly.start)
-        D.starting = false
-        if not ok or not up then return end                            -- FLY says why
-        local r, root = D.foe(), S.body()
-        Fly.climb(math.max(D.up - 2, r and math.min(r.Position.Y - root.Position.Y, 200) or 0))      -- they're up there already: to them
+        return true
+    end
+    D.starting = true
+    local ok, up = pcall(Fly.start)
+    D.starting = false
+    if not ok or not up then return false end                          -- FLY says why
+    local r, root = D.foe(), S.body()
+    Fly.climb(math.max(D.up - 2, r and math.min(r.Position.Y - root.Position.Y, 200) or 0))      -- they're up there already: to them
+    return true
+end
+
+-- AERIAL: up you go, and your notes cut in the air. Again, and you land.
+function D.aerial()
+    if D.orb then
+        D.orb = nil                                                    -- from the orbit straight into the cuts
+    elseif D.inAir() then
+        local off = D.tookOn
+        Fly.stop()
+        if off then D.setOn(false, true) end
+        return
+    elseif not D.takeOff() then
+        return
     end
     D.tookOn = not D.on
     D.setOn(true, true)
@@ -16614,7 +16894,7 @@ function D.grab()
     lv.Parent = root
     D.R = { root = root, hum = hum, char = character, stand = stand, att = att, lv = lv, pos = p, vel = ZERO, gy = gy,
         h = math.max(p.Y - stand - gy, 0), yaw = math.atan2(-look.X, -look.Z), lean = ZERO, leanV = ZERO, glide = ZERO,
-        auto = hum.AutoRotate, solid = {}, parts = nil, partsT = -10, lastT = os.clock(), stay = -10 }
+        auto = D.turnWas(hum), solid = {}, parts = nil, partsT = -10, lastT = os.clock(), stay = -10 }
     hum.AutoRotate = false
     hum.PlatformStand = true
     D.stance(hum)
@@ -16667,7 +16947,7 @@ function D.stance(hum)
         if a and a.AnimationId ~= "" then id = a.AnimationId end
         id = id or ("rbxassetid://" .. D.BUILTIN[(hum.RigType == Enum.HumanoidRigType.R6) and "R6" or "R15"].idle)
         local ok, t = pcall(function()
-            local anim = Instance.new("Animation")
+            local anim = F.newAnim()
             anim.AnimationId = id
             return an:LoadAnimation(anim)
         end)
@@ -16719,12 +16999,19 @@ end
 function D.quit()
     if D.R then D.letGo() end
     D.camEnd()
-    D.unbind()
+    if not D.keep() then D.unbind() end
+end
+
+-- these run on when nothing has your body: they take it, or turn it, when it's free
+function D.keep()
+    return D.look or D.bounce or D.orb ~= nil or D.guard ~= nil
 end
 
 function D.putAway()
-    D.on, D.refreshUI, D.refreshAnim = false, nil, nil
+    D.block(false)
+    D.on, D.look, D.bounce, D.orb, D.refreshUI, D.refreshAnim, D.syncBpm = false, false, false, nil, nil, nil, nil
     D.quit()
+    D.lookOff()
     D.drawBox()
 end
 
@@ -16752,6 +17039,63 @@ function D.onKey(kn)
     if kn == D.airKey then D.aerial() end
     if kn == D.attackKey then D.attack() end
     if kn == Pose.dodgeKey then D.dodge() end
+    if kn == D.blockKey then D.block(true) end
+    if kn == D.lookKey then D.setLook(not D.look) end
+    if kn == D.bounceKey then D.setBounce(not D.bounce) end
+    if kn == D.orbitKey then D.orbit() end
+end
+function D.onUp(kn)
+    if kn == D.blockKey then D.block(false) end
+end
+
+-- ---------- LOOK AT OPPONENT ----------
+-- How AutoRotate was before LOOK took it. Whatever takes your body next has
+-- to put that back when it's done, not what LOOK made of it.
+function D.turnWas(hum)
+    local L = D.lk
+    if L and L.hum == hum then return L.auto end
+    return hum.AutoRotate
+end
+
+function D.setLook(on)
+    D.look = on
+    if on then
+        D.bind()
+        local r, c = D.foe()
+        F.notify(r and "You keep looking at " .. c.Name or "Look at opponent on. Set an opponent on CAM and you turn to them", "success")
+    else
+        D.lookOff()
+        F.notify("Look at opponent off", "info")
+    end
+    D.say()
+end
+
+function D.lookOff()
+    local L = D.lk
+    D.lk = nil
+    if not L or not L.hum.Parent then return end
+    if D.R or Fly.enabled or Fall.on or S.on or Ride.enabled then return end      -- that has your body now, and puts it back
+    pcall(function() L.hum.AutoRotate = L.auto end)
+end
+
+-- Only your turning is taken: you walk, jump and get pushed as always.
+-- (A cut faces them by itself, and so does FLY.)
+function D.lookStep(dt)
+    if not (D.look or D.lk) then return end
+    local root, hum = S.body()
+    local r = D.look and root and hum and hum.Health > 0 and D.foe() or nil
+    if not r or D.R or Fly.enabled or Fall.on or S.on or Ride.enabled or hum.Sit or hum.PlatformStand or root.Anchored
+        or (root.AssemblyRootPart and root.AssemblyRootPart ~= root) then return D.lookOff() end
+    local v = D.flat(r.Position - root.Position)
+    if v.Magnitude > D.FAR * 1.5 then return D.lookOff() end           -- they're gone: turn as you like
+    if not D.lk or D.lk.hum ~= hum then D.lk = { hum = hum, auto = hum.AutoRotate } end
+    if hum.AutoRotate then hum.AutoRotate = false end
+    if v.Magnitude < 0.5 then return end
+    local look = root.CFrame.LookVector
+    local off = D.wrap(math.atan2(-v.X, -v.Z) - math.atan2(-look.X, -look.Z))
+    if math.abs(off) < 0.005 then return end
+    local cf = root.CFrame
+    root.CFrame = CFrame.new(cf.Position) * CFrame.Angles(0, off * (1 - math.exp(-dt * 16)), 0) * cf.Rotation
 end
 
 -- ---------- where a move may end ----------
@@ -16907,6 +17251,7 @@ function D.go(mv, least)
     local R = D.R
     mv.dur = math.max(mv.len / (D.top() * (1 - D.RAMP)), least or 0.1)
     R.mv, R.glide, R.lastT = mv, ZERO, os.clock()
+    R.hop, R.walk = nil, nil
     return mv
 end
 
@@ -17037,14 +17382,17 @@ end
 
 -- ---------- notes ----------
 function D.note(dir)
+    D.pressT = os.clock()
     if D.act then                                                     -- the note's pose, not the rest of your last attack
         pcall(function() if D.act.IsPlaying then D.act:Stop(0.05) end end)
         D.act = nil
     end
-    if not D.on then return end
+    if not (D.on or D.orb) then return end
     local now = os.clock()
     if now - D.noteT < 0.03 then return end                           -- two arrows at once: one cut
     D.gap, D.noteT = math.min(now - D.noteT, 0.6), now
+    if D.guard then return end                                        -- blocking: you stay where you are
+    if D.orb then return D.smash(dir) end
     table.insert(D.mine, now)
     if #D.mine > 60 then table.remove(D.mine, 1) end
     local fresh = D.R == nil
@@ -17066,6 +17414,8 @@ function D.theirNote()
     D.theirT = now
     table.insert(D.theirs, now)
     if #D.theirs > 60 then table.remove(D.theirs, 1) end
+    if D.guard then return D.push(2.2) end
+    if D.orb then return D.smash() end
     if not (D.on and D.give) or now - D.noteT < 0.3 or (D.R and D.R.mv) then return end
     local why, root, hum = D.blocked()
     if why or (not D.R and hum.MoveDirection.Magnitude > 0.1) then return end
@@ -17247,11 +17597,339 @@ function D.theirAnim(track)
         D.lastAnim = id
         if D.refreshAnim then pcall(D.refreshAnim) end
     end
-    if not D.auto or not D.isAttack(id) or os.clock() - D.autoT < 0.4 then return end
+    if not (D.auto or D.guard) or not D.isAttack(id) or os.clock() - D.autoT < 0.4 then return end
     local r, root = D.foe(), S.body()
     if not r or not root or (r.Position - root.Position).Magnitude > D.FAR then return end
     D.autoT = os.clock()
-    D.dodge()
+    if D.guard then D.push(4.5) else D.dodge() end
+end
+
+-- ---------- BLOCK ----------
+-- Held down, you stand your ground, turned to them. No cuts meanwhile. Your
+-- animation goes over your poses and stays on its last frame (one that loops
+-- goes on looping). A note you hit still shows, and the guard is back after it.
+function D.block(on)
+    if on == (D.guard ~= nil) then return end
+    if not on then
+        D.guard = nil
+        local t = D.gd and D.gd.t
+        if t then pcall(function() t:Stop(0.15) end) end
+        if D.R then D.R.lastT = os.clock() end
+        return
+    end
+    D.guard = { t = os.clock() }
+    D.bind()
+    if Hold.track then Hold.clear(false) end
+    if D.act then
+        pcall(function() if D.act.IsPlaying then D.act:Stop(0.05) end end)
+        D.act = nil
+    end
+    if D.grab() then D.R.mv, D.R.glide, D.R.hop, D.R.walk = nil, ZERO, nil, nil end      -- sitting and so on: only the animation
+    D.guardStep()
+end
+
+function D.guardTrack()
+    if not animator then return nil end
+    local id = D.blockId
+    if id == "" then
+        local hum = character and character:FindFirstChildOfClass("Humanoid")
+        id = D.BUILTIN[(hum and hum.RigType == Enum.HumanoidRigType.R6) and "R6" or "R15"].block
+    end
+    local K = D.gd
+    if not K or K.an ~= animator or K.id ~= id then
+        if K and K.t then pcall(function() K.t:Stop(0); K.t:Destroy() end) end
+        local ok, t = pcall(function()
+            local a = F.newAnim()
+            a.AnimationId = "rbxassetid://" .. id
+            return animator:LoadAnimation(a)
+        end)
+        K = { an = animator, id = id, t = ok and t or nil }
+        if K.t then K.t.Priority = Enum.AnimationPriority.Action3 end
+        D.gd = K
+    end
+    return K.t
+end
+
+function D.guardStep()
+    local G, now = D.guard, os.clock()
+    local t = D.guardTrack()
+    if not t then return end
+    if next(F.heldRows) ~= nil or now - math.max(D.pressT, D.atkT, D.dodgeT) < 0.35 then
+        if t.IsPlaying then t:Stop(0.05) end
+        return
+    end
+    local last = (not t.Looped and t.Length > 0) and math.max(t.Length - 0.05, 0) or nil
+    if not t.IsPlaying then
+        t:Play(0.08)
+        if G.up and last then                                          -- it was up already: straight back to its last frame
+            t.TimePosition = last
+            t:AdjustSpeed(0)
+        end
+        G.up = true
+    elseif last and t.TimePosition >= last and t.Speed ~= 0 then
+        t.TimePosition = last
+        t:AdjustSpeed(0)
+    end
+end
+
+-- what they throw at you: a slide straight back, braced
+function D.push(studs)
+    local R = D.R
+    if not R or R.mv then return end
+    local c, firm, hc = D.mark(R.pos)
+    if not firm then return end
+    local h = R.air and R.h or 0
+    local here = D.flat(R.pos)
+    local r0, a0 = D.polar(here - c)
+    for _, k in ipairs({ 1, 0.5 }) do
+        local r = math.min(r0 + studs * k, math.max(D.dist * 1.8, r0))
+        local p = D.around(c, r, a0)
+        if r - r0 > 0.3 and D.room(p, here, c, firm, false, h, hc) then
+            local mv = D.path(p, c, firm, 0, nil, h, hc)
+            if not D.crowded(mv) and (not R.air or D.open(mv)) then
+                mv.brace = true
+                D.go(mv, 0.14)
+                return
+            end
+        end
+    end
+    R.leanV = R.leanV - D.flat(R.root.CFrame.LookVector) * 5           -- no room behind you: it only rocks you
+end
+
+-- ---------- BOUNCE ----------
+-- A jump from beat to beat: up in a flash, a moment up there, and down faster
+-- and faster until you slam into the floor right on the beat.
+D.HOP = { off = 0.08, top = 0.45, fall = 0.62 }      -- parts of the way from one beat to the next: off the floor, up there, falling
+function D.hopAt(u)
+    local K = D.HOP
+    if u <= K.off then return 0 end
+    if u < K.top then return 1 - (1 - (u - K.off) / (K.top - K.off)) ^ 4 end
+    if u <= K.fall then return 1 end
+    return 1 - ((u - K.fall) / (1 - K.fall)) ^ 4
+end
+
+function D.setBounce(on)
+    if D.bounce == on then return end
+    D.bounce = on
+    if on then
+        D.takeT = -10
+        D.bind()
+        F.notify(Fly.enabled and "Bounce on: it starts when you land" or string.format("Bounce on: %d BPM. TAP BPM on MOVEMENT sets the beat", math.floor(idleBPM + 0.5)), "success")
+    else
+        local R = D.R
+        if R then R.hop, R.walk, R.lastT = nil, nil, os.clock() end
+        F.notify("Bounce off", "info")
+    end
+    D.say()
+end
+
+-- it takes your body whenever that's free and you're on your feet
+function D.bounceTake()
+    local now = os.clock()
+    if now < D.takeT then return end
+    D.takeT = now + 0.12
+    if Fly.enabled or D.blocked() then return end
+    local root, hum = S.body()
+    if not S.floorY(root.Position, 0, Fall.standHeight(hum, root) + 0.8) then return end      -- falling or jumping
+    if D.grab() then D.R.hopN = nil end
+end
+
+-- One frame's step `go` from `from`, kept off the walls: along them instead,
+-- and never closer than 1.5 studs. Looks ahead and to both sides, so sliding
+-- along a wall doesn't get you into it bit by bit. Second answer: was there one?
+function D.offWalls(from, go)
+    if go.Magnitude < 1e-4 then return go, false end
+    local u, far, any = go.Unit, go.Magnitude + 1.9, false
+    local side = u:Cross(UP)
+    side = (side.Magnitude > 0.1) and side.Unit * 1.7 or Vector3.new(1.7, 0, 0)
+    for _, w in ipairs({ u, (u + side).Unit, (u - side).Unit }) do
+        local hit = Workspace:Raycast(from, w * far, S.rayParams())
+        if hit then
+            local n = hit.Normal
+            local gap = (from + go - hit.Position):Dot(n)
+            if gap < 1.5 then go, any = go + n * math.min(1.5 - gap, 1.5), true end
+        end
+    end
+    if any and go.Magnitude > 1e-4 and Workspace:Raycast(from, go + go.Unit * 0.8, S.rayParams()) then return ZERO, true end      -- a corner
+    return go, any
+end
+
+function D.hopStep(dt, now, p, h)
+    local R = D.R
+    local on = p + R.glide * dt                                        -- the end of a cut runs out
+    if R.glide.Magnitude > 0.05 and S.floorY(Vector3.new(on.X, R.gy + 1, on.Z), 4, 8) then p = on end
+    R.glide = R.glide * math.exp(-dt * 9)
+
+    -- walking
+    local md, way, fast = D.flat(R.hum.MoveDirection), ZERO, 0
+    R.walk = (md.Magnitude > 0.1) and md or nil
+    if R.walk then
+        R.free = true                                                  -- the box is for the cuts
+        local v = md * R.hum.WalkSpeed * dt
+        for _, y in ipairs({ 2.6, R.stand + 1 }) do v = D.flat((D.offWalls(Vector3.new(p.X, R.gy + y, p.Z), v))) end      -- (up to 2.6 studs is a step)
+        p = p + v
+        way, fast = md.Unit, 0.35
+        if not S.floorY(Vector3.new(p.X, R.gy + 1, p.Z), 3, 6) then     -- over an edge: you fall like you always do
+            local root, v = R.root, md * R.hum.WalkSpeed
+            D.letGo()
+            D.takeT = now + 0.3
+            pcall(function() root.AssemblyLinearVelocity = v end)
+            return nil
+        end
+    end
+
+    -- the beat
+    local at = Funk.beat() / D.hopEvery
+    local n = math.floor(at)
+    local u = at - n
+    if R.hopN ~= n then
+        if R.hop then                                                  -- down: the hit goes through you, one side and then the other
+            R.side = -(R.side or 1)
+            R.leanV = R.leanV + Vector3.new(math.cos(R.yaw), 0, -math.sin(R.yaw)) * (12 * D.lean * R.side)
+        end
+        R.hop = u < 0.2                                                -- in the middle of a beat: wait for the next
+        R.hopN = n
+    end
+    if not R.hop then return p, math.max(h - 45 * dt, 0), way, fast end
+    local per = D.hopEvery * 60 / math.clamp(tonumber(idleBPM) or 100, 40, 300)
+    local high = math.min(D.hopHeight, D.top() * per * (1 - D.HOP.fall) / 4 * 0.95)      -- no higher than you can be down again in time
+    local roof = Workspace:Raycast(Vector3.new(p.X, R.gy + R.stand, p.Z), UP * (high + 3), S.rayParams())
+    if roof then high = math.clamp(roof.Position.Y - R.gy - R.stand - 2.8, 0, high) end
+    return p, D.hopAt(u) * high, way, fast
+end
+
+-- ---------- ORBIT ----------
+-- You two circle each other in the air. A script can only move its own
+-- player, so yours always goes by where the other one is: when they run the
+-- script too, each does half of the circling and it's one orbit around the
+-- middle. If they don't, you go round them. A note throws you at them (and
+-- them at you, when their script sees it), and you bounce off again: LEFT and
+-- RIGHT round that side of them, UP up in the air, DOWN far back.
+D.OFF = { LEFT = { kick = -62 }, RIGHT = { kick = 62 }, UP = { high = 5 }, DOWN = { far = 6 } }
+
+function D.orbit()
+    if D.orb then return D.orbitEnd() end
+    local r, c = D.foe()
+    if not r then F.notify("An orbit takes two: set an opponent on CAM first, or an NPC on COPY", "warn"); return end
+    local took = not Fly.enabled
+    if not D.takeOff() then return end
+    D.orb = { took = took, way = 1, theirs = 0, hits = 0, kick = 0, high = 0, far = 0, hitT = -10, mineT = -10, flipT = -10 }
+    D.bind()
+    D.grab()
+    D.say()
+    F.notify("Orbit on: you circle " .. c.Name .. ", and every note smashes you together", "success")
+end
+
+function D.orbitEnd()
+    local O = D.orb
+    if not O then return end
+    D.orb = nil
+    if D.R and D.R.air then D.letGo() end
+    if O.took and Fly.enabled then Fly.stop() end                      -- it took you up, so it lands you
+    D.say()
+end
+
+function D.smash(dir)
+    local O, now = D.orb, os.clock()
+    if dir then O.mineT = now elseif now - O.mineT < 0.2 then return end      -- you both hit one: that's one smash
+    O.dir = dir
+    O.hits = math.min(O.hits + 1, 2)
+end
+
+function D.orbStep(dt, now, p, h)
+    local R, O = D.R, D.orb
+    R.free = true                                                      -- no box up here
+    local r, _, npc = D.foe()
+    local them = r and D.flat(r.Position)
+    local d, a = D.polar(D.flat(R.pos) - (them or ZERO))
+    if not r or d > D.FAR * 1.5 then                                   -- they're gone: you wait for them
+        O.at, O.go, O.hits = nil, nil, 0
+        return p, h * math.exp(-dt * 3.5), ZERO, 0
+    end
+    local out = (d > 0.05) and Vector3.new(math.sin(a), 0, math.cos(a)) or Vector3.new(math.sin(R.yaw), 0, math.cos(R.yaw))
+    if d <= 0.05 then a = R.yaw end
+    local right = Vector3.new(out.Z, 0, -out.X)                        -- your right, facing them
+    local tan = right * O.way
+
+    -- how much of the circling do they do?
+    local round = 2 * math.pi * D.orbitDist / D.orbitTime
+    if O.at and O.who == r and not npc and (them - O.at).Magnitude < 400 * dt then
+        O.theirs = O.theirs + (-((them - O.at) / dt):Dot(tan) - O.theirs) * (1 - math.exp(-dt * 4))
+    else
+        O.theirs = 0
+    end
+    O.at, O.who = them, r
+    if O.theirs < -0.35 * round then                                   -- the other way round: one of you gives in
+        O.against = O.against or now
+        local plr = Players:GetPlayerFromCharacter(r.Parent)
+        if now - O.against > 0.6 and plr and LocalPlayer.UserId > plr.UserId then O.way, O.theirs, O.against, tan = -O.way, 0, nil, tan * -1 end
+    else
+        O.against = nil
+    end
+    local turn = npc and round / 2 or math.clamp(round - O.theirs, round / 2, round)
+    turn = turn * math.min(d / D.orbitDist, 1)
+
+    -- in, the hit, and out again
+    local dr, way, fast = 0, tan * 0.8 - out * 0.6, 0.45
+    if O.hits > 0 and not O.go and now >= O.hitT + 0.04 and (d >= D.NEAR + 1.6 or now - O.hitT > 0.12) then
+        local lo, hi = D.airRoom()
+        local hc = r.Position.Y - R.gy - R.stand
+        O.hits = O.hits - 1
+        O.go, O.from, O.h0 = 0, math.max(d - D.NEAR, 0), h
+        O.to = (math.abs(hc) > 45) and h or math.clamp((math.abs(hc) < 3) and hc / 2 or hc, lo, hi)      -- they're under you: down at them
+        O.dur = math.max(math.clamp(D.gap * 0.4, 0.07, 0.16), math.max(O.from, math.abs(O.to - h)) * 2 / (D.top() * 0.95))
+    end
+    if O.go then
+        local u0 = math.min(O.go / O.dur, 1)
+        O.go = O.go + dt
+        local u = math.min(O.go / O.dur, 1)
+        dr = (u0 < 1) and -(u * u - u0 * u0) * O.from or -D.top() * 0.8 * dt
+        h = O.h0 + (O.to - O.h0) * u * u
+        way, fast = out * -1, 1
+        if d + dr <= D.NEAR + 0.1 or O.go > O.dur + 0.15 then          -- there
+            dr = math.max(dr, D.NEAR - d)
+            local K = O.dir and D.OFF[O.dir] or {}
+            O.go, O.hitT, O.dir = nil, now, nil
+            O.kick, O.high, O.far = K.kick or 0, K.high or 0, K.far or 0
+            R.leanV = R.leanV + out * (16 * D.lean)
+        end
+    elseif now < O.hitT + 0.04 then
+        turn = 0                                                       -- the hit: a moment where nothing moves
+    else
+        local fresh = now - O.hitT < 0.35
+        dr = math.clamp((D.orbitDist + O.far - d) * (1 - math.exp(-dt * (fresh and 9 or 3.5))), -D.top() * 0.8 * dt, D.top() * 0.8 * dt)
+        h = h + (O.high - h) * (1 - math.exp(-dt * 9))
+        O.high, O.far = O.high * math.exp(-dt * 3.5), O.far * math.exp(-dt * 2.5)
+        if fresh then way, fast = out, 0.5 end
+    end
+    local side = O.way * turn * dt
+    if npc then                                                        -- the NPC is only on your screen: it does its half
+        dr = dr / 2
+        Copy.npc.off = (Copy.npc.off or ZERO) - right * side - out * dr
+    end
+    side = side + O.kick * dt
+    O.kick = O.kick * math.exp(-dt * 6)
+    local q = D.around(them, d + dr, a + side / math.max(d, D.NEAR))
+    -- both circling: the middle of it stays where it began, however you throw each other about
+    if not npc and O.theirs > 0.3 * round then O.mateT = now end
+    if O.mateT and now - O.mateT < 8 then
+        local mid = them + out * (d / 2)
+        if not O.mid or (O.mid - mid).Magnitude > 50 then O.mid = mid end
+        local back = (O.mid - mid) * 2
+        if back.Magnitude > 25 then back = back.Unit * 25 end
+        q = q + back * dt
+    else
+        O.mid = nil
+    end
+
+    -- a wall, a floor or a roof: along it, and round the other way
+    local go, hit = D.offWalls(R.pos, Vector3.new(q.X, R.gy + R.stand + h, q.Z) - R.pos)
+    if hit then
+        q, h = D.flat(R.pos + go), R.pos.Y + go.Y - R.gy - R.stand
+        O.kick, O.go = 0, nil
+        if now - O.flipT > 0.5 then O.way, O.flipT, O.theirs = -O.way, now, 0 end
+    end
+    return q, h, (way.Magnitude > 0.05) and way.Unit or ZERO, fast
 end
 
 -- ---------- every frame ----------
@@ -17262,7 +17940,10 @@ function D.bind()
         local ok, err = pcall(D.step, math.clamp(dt, 1 / 2000, 1 / 15))      -- a lag spike makes it wait, not jump
         if not ok then
             F.log("body movement: " .. tostring(err))
+            D.look, D.bounce, D.orb, D.guard = false, false, nil, nil
+            D.lookOff()
             D.quit()
+            D.say()
         end
     end)
 end
@@ -17274,9 +17955,20 @@ function D.unbind()
 end
 
 function D.step(dt)
+    if D.orb then
+        if not D.flying() then
+            D.orb = nil                                                -- you landed
+            D.say()
+        elseif not D.R then
+            D.grab()
+        end
+    end
+    if D.bounce and not D.R then D.bounceTake() end
+    if D.guard then D.guardStep() end
     if D.R then D.carry(dt) end
+    D.lookStep(dt)
     D.camStep(dt)
-    if not D.R and not D.camAt then D.unbind() end
+    if not D.R and not D.camAt and not D.keep() then D.unbind() end
 end
 
 -- in the air: your level goes up and down with Space, Ctrl and the STABILIZER, floors and ceilings allowing
@@ -17314,7 +18006,8 @@ function D.carry(dt)
     end
 
     -- yours again: when you walk, or after a moment without a note
-    if not R.mv and now >= R.stay and next(F.heldRows) == nil then
+    local hop = D.bounce and not R.air                                 -- BOUNCE keeps you, and walks for you
+    if not R.mv and now >= R.stay and next(F.heldRows) == nil and not (hop or D.guard or D.orb) then
         local walk = hum.MoveDirection.Magnitude > 0.1 or (hum.Jump and not R.air)
         if (walk and now - D.noteT > 0.25) or now - R.lastT > ((D.on and not R.free) and D.LINGER or 0.05) then return D.letGo() end
     end
@@ -17333,6 +18026,11 @@ function D.carry(dt)
             R.mv, R.lastT = nil, now
             R.glide = way * 7                                          -- it runs out, it doesn't stop dead
         end
+    elseif D.orb and R.air and not D.guard then
+        p, h, way, fast = D.orbStep(dt, now, p, h)
+    elseif hop and not D.guard then
+        p, h, way, fast = D.hopStep(dt, now, p, h)
+        if not p then return end
     else
         local on = p + R.glide * dt
         if R.air or S.floorY(Vector3.new(on.X, R.gy + 1, on.Z), 4, 8) then p = on else R.glide = ZERO end
@@ -17388,11 +18086,15 @@ function D.carry(dt)
     R.pos, R.jumped = pos, nil
 
     -- facing them, leaning the way you go (a spring: it swings back a little when you stop)
-    if c then
-        local to = c - D.flat(pos)
+    local to = c and c - D.flat(pos)
+    if hop and not mv and not D.guard then                             -- BOUNCE by itself: the way you walk, or as you were
+        if R.walk and not D.look then to = R.walk elseif not (D.on or D.look) then to = nil end
+    end
+    if to then
         if to.Magnitude > 0.3 then R.yaw = R.yaw + D.wrap(math.atan2(-to.X, -to.Z) - R.yaw) * (1 - math.exp(-dt * 20)) end
     end
     local want = way * (math.rad(R.air and 34 or 24) * D.lean * fast)
+    if mv and mv.brace then want = want * -0.6 end                     -- BLOCK: into it, not with it
     local left = dt
     while left > 1e-5 do
         local s = math.min(left, 1 / 240)
@@ -17402,8 +18104,8 @@ function D.carry(dt)
     end
     local cf, tilt = CFrame.Angles(0, R.yaw, 0), math.min(R.lean.Magnitude, 0.85)
     if R.air then                                                      -- up there you look up or down at them too
-        local to = firm and math.atan2(hc - R.h, math.max((c - D.flat(pos)).Magnitude, 4)) * 0.6 or 0
-        R.pitch = R.pitch + (math.clamp(to, -0.55, 0.55) - R.pitch) * (1 - math.exp(-dt * 12))
+        local nod = firm and math.atan2(hc - R.h, math.max((c - D.flat(pos)).Magnitude, 4)) * 0.6 or 0
+        R.pitch = R.pitch + (math.clamp(nod, -0.55, 0.55) - R.pitch) * (1 - math.exp(-dt * 12))
         cf = cf * CFrame.Angles(R.pitch, 0, 0)
     end
     if tilt > 0.01 then cf = CFrame.fromAxisAngle(UP:Cross(R.lean.Unit), tilt) * cf end
@@ -17419,11 +18121,13 @@ function D.camStep(dt)
     local root, hum = S.body()
     if D.camHum and (D.camHum ~= hum or not root) then D.camEnd(); return end
     if not root or not hum or not D.camSmooth or FNFCamera.enabled or S.holdsCam() then D.camEnd(); return end
+    local at = root.Position
+    if D.R and D.R.hop then at = Vector3.new(at.X, D.R.gy + D.R.stand, at.Z) end      -- BOUNCE: you jump, the camera doesn't
     if not D.camAt then
         if not D.R then return end
-        D.camAt, D.camHum, D.camBase = root.Position, hum, hum.CameraOffset
+        D.camAt, D.camHum, D.camBase = at, hum, hum.CameraOffset
     end
-    D.camAt = D.camAt + (root.Position - D.camAt) * (1 - math.exp(-dt * (D.R and 6 or 10)))
+    D.camAt = D.camAt + (at - D.camAt) * (1 - math.exp(-dt * (D.R and 6 or 10)))
     local off = D.camAt - root.Position
     if off.Magnitude > 18 then
         off = off.Unit * 18
@@ -17506,7 +18210,7 @@ function F.loadIdleTrack(assetId, shouldLoop)
     F.destroyIdleTrack()
     if not animator then return nil end
     local ok, result = pcall(function()
-        local anim = Instance.new("Animation")
+        local anim = F.newAnim()
         anim.AnimationId = "rbxassetid://"..assetId
         local t = animator:LoadAnimation(anim)
         t.Priority = Enum.AnimationPriority.Idle; t.Looped = shouldLoop
@@ -17545,6 +18249,7 @@ end
 function F.setIdleBPM(bpm)
     if bpm and bpm > 0 then idleBPM = bpm end
     StatusState.bpm = idleBPM
+    if F.Body.syncBpm then pcall(F.Body.syncBpm) end
     if idleTrack and idleTrack.IsPlaying then
         idleTrack:AdjustSpeed(F.idleSpeedFromBPM())
     end
@@ -17908,7 +18613,7 @@ function F.playSequence()
             if step.id and step.id ~= "" then
                 F.destroySeqTrack()
                 local ok, result = pcall(function()
-                    local anim = Instance.new("Animation")
+                    local anim = F.newAnim()
                     anim.AnimationId = "rbxassetid://"..step.id
                     local t = animator:LoadAnimation(anim)
                     t.Priority = PRIORITY; t.Looped = false
@@ -17943,7 +18648,7 @@ function F.playPlaylist()
             if step and step.id and step.id ~= "" then
                 F.destroySeqTrack()
                 local ok, result = pcall(function()
-                    local anim = Instance.new("Animation")
+                    local anim = F.newAnim()
                     anim.AnimationId = "rbxassetid://"..step.id
                     local t = animator:LoadAnimation(anim)
                     t.Priority = PRIORITY; t.Looped = false
@@ -18011,7 +18716,10 @@ function F.onInput(input, gameProcessed)
     -- "consumed" too, and ignoring it left the pose, the arrow and the hold
     -- streak stuck on until you pressed that key again.
     if gameProcessed or UserInputService:GetFocusedTextBox() then
-        if ended then F.releaseHeldRows(kn) end
+        if ended then
+            F.releaseHeldRows(kn)
+            F.Body.onUp(kn)
+        end
         if ended and kn == Cut.altKey then Cut.altKeyDown(false) end
         -- The CUTTER's alt key is one games often take for shift lock or
         -- sprint. That marks it "processed", so it still counts here,
@@ -18108,6 +18816,7 @@ function F.onInput(input, gameProcessed)
         end
     end
     if ended and kn == Cut.altKey then Cut.altKeyDown(false) end
+    if ended then F.Body.onUp(kn) end
 
     for _, row in ipairs(CurrentBindings) do
         if row.key == kn then
@@ -18187,6 +18896,7 @@ function F.setupCharacter(char)
     Lib.animRedraw()   -- saved animations waiting for something to check them on
     Hold.clear(false)
     Hold.watch(animator)
+    F.Log.watch(animator)
     task.defer(F.preloadBinds)
     if legsLocked then F.applyLegsLock(true) end
     table.insert(connections, F.own(UserInputService.InputBegan:Connect(F.onInput)))
@@ -21088,15 +21798,17 @@ function F.buildTab_Binds(pages)
         prLbl.Text = string.format("%.3fs", v)
     end)
 
-    -- ── ATTACK / DODGE: moves on a key, with your own animation ──
+    -- ── LOOK AT OPPONENT, then ATTACK / DODGE / BLOCK: moves on a key, with your own animation ──
     local dgY = prY + 124
     local B = F.Body
+    F.buildLookSection(pg1, dgY)
+    dgY = dgY + 98
     F.makeDivider(pg1, dgY, Color3.fromRGB(80,220,255))
-    local dgTitle = F.makeLabel(pg1, "ATTACK / DODGE", UDim2.new(0,8,0,dgY+6),
+    local dgTitle = F.makeLabel(pg1, "ATTACK / DODGE / BLOCK", UDim2.new(0,8,0,dgY+6),
         UDim2.new(1,-16,0,20), Color3.fromRGB(80,220,255), Enum.TextXAlignment.Left, 12)
     dgTitle.Font = Enum.Font.GothamBold
-    F.makeLabel(pg1, "ATTACK is a fast dash right up to your opponent. DODGE is a step back or a slide to the left or right, whichever comes up. Both work with BODY MOVEMENT off too.",
-        UDim2.new(0,8,0,dgY+26), UDim2.new(1,-16,0,28), Color3.fromRGB(130,130,150), Enum.TextXAlignment.Left, 9).TextWrapped = true
+    F.makeLabel(pg1, "ATTACK is a fast dash right up to your opponent. DODGE is a step back or a slide to the left or right, whichever comes up. BLOCK: hold the key and you stand your ground, their hits only slide you back. They work with BODY MOVEMENT off too. Type your own animation's ID next to each.",
+        UDim2.new(0,8,0,dgY+26), UDim2.new(1,-16,0,40), Color3.fromRGB(130,130,150), Enum.TextXAlignment.Left, 9).TextWrapped = true
 
     local function moveRow(ry, name, t, keyField, idField, hint, test)
         F.makeLabel(pg1, name, UDim2.new(0,8,0,ry), UDim2.new(0,56,0,28), Color3.fromRGB(200,200,215), Enum.TextXAlignment.Left, 10)
@@ -21105,13 +21817,20 @@ function F.buildTab_Binds(pages)
         box.FocusLost:Connect(function()
             t[idField] = (box.Text:gsub("%D",""))
             box.Text = t[idField]
-            if t[idField] ~= "" then F.getTrack(t[idField], false) end
+            if t[idField] ~= "" then F.checkAnim(t[idField], name) end
         end)
         local b = F.makeBtn(pg1, "TEST", UDim2.new(0,325,0,ry), UDim2.new(0,71,0,28), Color3.fromRGB(0,180,230), nil, 10)
         b.MouseButton1Click:Connect(test)
     end
+    dgY = dgY + 12
     moveRow(dgY + 60, "ATTACK", B, "attackKey", "attackId", "animation ID (or empty)", function() B.attack() end)
     moveRow(dgY + 92, "DODGE", Pose, "dodgeKey", "dodgeId", "animation ID (or empty)", function() B.dodge() end)
+    moveRow(dgY + 124, "BLOCK", B, "blockKey", "blockId", "your block animation's ID", function()
+        B.block(true)
+        local g = B.guard
+        task.delay(1.5, function() if g and B.guard == g then B.block(false) end end)
+    end)
+    dgY = dgY + 32
 
     F.makeLabel(pg1, "DODGE DISTANCE", UDim2.new(0,8,0,dgY+126), UDim2.new(0,142,0,16), Color3.fromRGB(160,160,160), Enum.TextXAlignment.Left, 9)
     local ddLbl = F.makeLabel(pg1, string.format("%.1f", B.dodgeDist), UDim2.new(0,150,0,dgY+126), UDim2.new(0,48,0,16),
@@ -21405,26 +22124,8 @@ function F.buildTab_Binds(pages)
         bpmValLbl.Text = string.format("%d BPM", math.floor(idleBPM + 0.5))
     end
 
-    -- TAP BPM: on the press, not the release, so it's when you meant it
     local tapY = bpmSliderY + 30
-    local TAP_TEXT = "TAP BPM  ·  tap along to the song"
-    local tapBtn = F.makeBtn(pg1, TAP_TEXT, UDim2.new(0,8,0,tapY), UDim2.new(0,386,0,34), Color3.fromRGB(165,85,255), nil, 12)
-    tapBtn.MouseButton1Down:Connect(function()
-        local bpm, count, at = Idle.tap(os.clock())
-        if bpm then
-            F.setIdleBPM(bpm)
-            Funk.beatOn(at)
-            Idle.syncBpmUI()
-            tapBtn.Text = bpm .. " BPM  ·  keep tapping to get it exact"
-        else
-            tapBtn.Text = "TAP  ·  " .. (3 - count) .. " more"
-        end
-        Idle.tapGen = Idle.tapGen + 1
-        local gen = Idle.tapGen
-        task.delay(2, function()
-            if gen == Idle.tapGen and tapBtn.Parent then tapBtn.Text = TAP_TEXT end
-        end)
-    end)
+    Idle.tapBtn(pg1, tapY)
 
     -- ---- VISUALIZER: one wide screen, on the beat ----
     local vizY = tapY + 42
@@ -22928,7 +23629,7 @@ function Lib.animProbe(id)
     if not anr then return nil, 0 end
     if id == Cut.built.id and Cut.built.rig(anr) then return true, Cut.built.length end
     local okL, tr = pcall(function()
-        local a = Instance.new("Animation")
+        local a = F.newAnim()
         a.AnimationId = "rbxassetid://" .. id
         return anr:LoadAnimation(a)
     end)
@@ -24510,6 +25211,124 @@ function F.bodyKeyBtn(pg, t, field, pos, size)
     return b
 end
 
+-- TAP BPM: on the press, not the release, so it's when you meant it
+function Idle.tapBtn(pg, y)
+    local TAP_TEXT = "TAP BPM  ·  tap along to the song"
+    local tapBtn = F.makeBtn(pg, TAP_TEXT, UDim2.new(0,8,0,y), UDim2.new(0,386,0,34), Color3.fromRGB(165,85,255), nil, 12)
+    tapBtn.MouseButton1Down:Connect(function()
+        local bpm, count, at = Idle.tap(os.clock())
+        if bpm then
+            F.setIdleBPM(bpm)
+            Funk.beatOn(at)
+            Idle.syncBpmUI()
+            tapBtn.Text = bpm .. " BPM  ·  keep tapping to get it exact"
+        else
+            tapBtn.Text = "TAP  ·  " .. (3 - count) .. " more"
+        end
+        Idle.tapGen = Idle.tapGen + 1
+        local gen = Idle.tapGen
+        task.delay(2, function()
+            if gen == Idle.tapGen and tapBtn.Parent then tapBtn.Text = TAP_TEXT end
+        end)
+    end)
+end
+
+-- LOOK AT OPPONENT, on the BINDS tab
+function F.buildLookSection(pg, y)
+    local C = Color3.fromRGB
+    local D = F.Body
+    F.makeDivider(pg, y, C(255,150,70))
+    local t = F.makeLabel(pg, "LOOK AT OPPONENT", UDim2.new(0,8,0,y+6), UDim2.new(1,-16,0,20), C(255,150,70), Enum.TextXAlignment.Left, 12)
+    t.Font = Enum.Font.GothamBold
+    local l = F.makeLabel(pg, "Your body stays turned to your opponent while you stand, walk or get pushed around, so the battle stays face to face. Everyone sees it. Set your opponent on CAM.",
+        UDim2.new(0,8,0,y+26), UDim2.new(1,-16,0,28), C(130,130,150), Enum.TextXAlignment.Left, 9)
+    l.TextWrapped = true
+    local b = F.makeBtn(pg, "", UDim2.new(0,8,0,y+58), UDim2.new(0,250,0,30), C(35,35,55), nil, 11)
+    b.MouseButton1Click:Connect(function() D.setLook(not D.look) end)
+    F.makeLabel(pg, "KEY", UDim2.new(0,266,0,y+58), UDim2.new(0,30,0,30), C(160,160,160), Enum.TextXAlignment.Left, 10)
+    F.bodyKeyBtn(pg, D, "lookKey", UDim2.new(0,298,0,y+58), UDim2.new(0,98,0,30))
+    D.paintLook = function()
+        if not b.Parent then return end
+        b.Text = D.look and "LOOK AT OPPONENT: ON" or "LOOK AT OPPONENT: OFF"
+        b.BackgroundColor3 = D.look and C(60,190,120) or C(35,35,55)
+    end
+    D.paintLook()
+end
+
+-- an ID you typed: does it load? A number that's off by one is easily typed
+function F.checkAnim(id, name)
+    local t = F.getTrack(id, false)
+    task.delay(5, function()
+        if not F.alive or not t or t ~= F.getTrack(id, false) then return end
+        local ok, len = pcall(function() return t.Length end)
+        if ok and len <= 0 then
+            F.notify(name .. ": animation " .. id .. " doesn't load in this game. Check the number: COPY shows the IDs of what you play", "warn")
+        end
+    end)
+end
+
+-- BOUNCE and ORBIT, on the MOVEMENT tab. Returns the y the next section starts at, and what repaints them
+function F.buildBounceOrbit(pg, y, section, help, slider)
+    local C = Color3.fromRGB
+    local D = F.Body
+    local OFF, ON, GREEN, GREY = C(35,35,55), C(230,110,40), C(60,190,120), C(160,160,160)
+    local function onOff(key, click)
+        local b = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,250,0,32), OFF, nil, 12)
+        b.MouseButton1Click:Connect(click)
+        F.makeLabel(pg, "KEY", UDim2.new(0,266,0,y), UDim2.new(0,30,0,32), GREY, Enum.TextXAlignment.Left, 10)
+        F.bodyKeyBtn(pg, D, key, UDim2.new(0,298,0,y), UDim2.new(0,98,0,32))
+        y = y + 38
+        return b
+    end
+
+    y = section("BOUNCE", C(255,215,60), y)
+    y = help("You jump on the beat and slam down right on it, over and over. You can walk meanwhile, and with BODY MOVEMENT on your notes still cut. Everyone sees it. In a game that pulls you back, lower the height.", 38, y)
+    local bounceBtn = onOff("bounceKey", function() D.setBounce(not D.bounce) end)
+    Idle.tapBtn(pg, y)
+    y = y + 40
+    F.makeLabel(pg, "BPM (the same as on BINDS)", UDim2.new(0,8,0,y), UDim2.new(0,142,0,16), GREY, Enum.TextXAlignment.Left, 9)
+    local bpmLbl = F.makeLabel(pg, "", UDim2.new(0,150,0,y), UDim2.new(0,48,0,16), C(255,80,180), Enum.TextXAlignment.Right, 9)
+    F.regText(bpmLbl)
+    local bpmS = F.makeSlider(pg, UDim2.new(0,8,0,y+18), UDim2.new(0,190,0,12), 60, 240, idleBPM, function(v)
+        F.setIdleBPM(math.floor(v + 0.5))
+        if Idle.syncBpmUI then Idle.syncBpmUI() end
+    end, { limit = { 40, 300 } })
+    D.syncBpm = function()
+        if not bpmLbl.Parent then return end
+        bpmLbl.Text = string.format("%d", math.floor(idleBPM + 0.5))
+        bpmS.setValue(idleBPM, false)
+    end
+    D.syncBpm()
+    slider(206, "hopHeight", "HOW HIGH (studs)", 1, 12, "%.1f", nil, y)
+    y = y + 40
+    F.makeLabel(pg, "LAND EVERY", UDim2.new(0,8,0,y), UDim2.new(0,84,0,28), GREY, Enum.TextXAlignment.Left, 9)
+    local every = {}
+    for i, r in ipairs({ { 0.5, "HALF BEAT" }, { 1, "BEAT" }, { 2, "2 BEATS" }, { 4, "4 BEATS" } }) do
+        local b = F.makeBtn(pg, r[2], UDim2.new(0, 92 + (i-1) * 77, 0, y), UDim2.new(0,73,0,28), OFF, nil, 9)
+        every[r[1]] = b
+        b.MouseButton1Click:Connect(function()
+            D.hopEvery = r[1]
+            D.say()
+        end)
+    end
+    y = y + 34
+
+    y = section("ORBIT", C(150,140,255), y)
+    y = help("It takes you up in the air and you two circle each other. Every note throws you at them: you smash together and bounce off again. LEFT and RIGHT throw you round that side, UP up, DOWN far back. If they run the script too, turn it on for both of you and you meet in the middle.", 50, y)
+    local orbitBtn = onOff("orbitKey", function() D.orbit() end)
+    slider(8, "orbitDist", "HOW FAR APART (studs)", 8, 30, "%.0f", nil, y)
+    slider(206, "orbitTime", "ONCE ROUND TAKES (s)", 1, 8, "%.1f", nil, y)
+    y = y + 40
+
+    return y, function()
+        bounceBtn.Text = D.bounce and "BOUNCE: ON" or "BOUNCE: OFF"
+        bounceBtn.BackgroundColor3 = D.bounce and GREEN or OFF
+        for k, b in pairs(every) do b.BackgroundColor3 = (D.hopEvery == k) and ON or OFF end
+        orbitBtn.Text = D.orb and "ORBIT: ON (CLICK TO STOP)" or "ORBIT: OFF"
+        orbitBtn.BackgroundColor3 = D.orb and GREEN or OFF
+    end
+end
+
 -- ============================================================
 -- ── MOVEMENT TAB (BODY MOVEMENT: the cuts, the box, TELEPORT RUSH) ──
 -- ============================================================
@@ -24535,7 +25354,8 @@ function F.buildTab_Body(pages)
         return l
     end
     -- two to a row
-    local function slider(x, key, label, minV, maxV, fmt, after)
+    local function slider(x, key, label, minV, maxV, fmt, after, at)
+        local y = at or y
         F.makeLabel(pg, label, UDim2.new(0,x,0,y), UDim2.new(0,142,0,16), C(160,160,160), Enum.TextXAlignment.Left, 9)
         local v = F.makeLabel(pg, string.format(fmt, D[key]), UDim2.new(0,x+142,0,y), UDim2.new(0,48,0,16),
             C(255,80,180), Enum.TextXAlignment.Right, 9)
@@ -24595,6 +25415,11 @@ function F.buildTab_Body(pages)
     y = y + 40
     help("STABILIZER: go up or down and you two stay level. If they run the script, theirs brings them along with you and yours brings you along with them. If they don't, it can't lift them: in the air you come back to their height, and when they're on the ground you keep yours.", 38)
 
+    local paintNew
+    y, paintNew = F.buildBounceOrbit(pg, y,
+        function(text, col, at) y = at; section(text, col); return y end,
+        function(text, h, at) y = at; help(text, h); return y end, slider)
+
     section("THE CUTS", C(255,150,70))
     slider(8, "speed", "SPEED (studs/s)", 40, D.LIMIT.speed[2], "%.0f")
     slider(206, "dist", "DISTANCE AFTER A CUT", 5, 16, "%.1f")
@@ -24644,8 +25469,10 @@ function F.buildTab_Body(pages)
         local N = Copy.npc
         local who = (N.clone and N.root) and ("the NPC " .. (N.model and N.model.Name or "")) or (currentTarget and currentTarget.Parent and currentTarget.Name)
         status.Text = who and ("Opponent: " .. who) or "Opponent: nobody yet, so you cut around the middle of the box"
-        airBtn.Text = D.inAir() and "AERIAL: ON (CLICK TO LAND)" or "AERIAL: OFF"
-        airBtn.BackgroundColor3 = D.inAir() and GREEN or OFF
+        local air = D.on and D.flying() and not D.orb
+        airBtn.Text = air and "AERIAL: ON (CLICK TO LAND)" or "AERIAL: OFF"
+        airBtn.BackgroundColor3 = air and GREEN or OFF
+        paintNew()
         stabBtn.Text = Fly.stab and "STABILIZER: ON" or "STABILIZER: OFF"
         stabBtn.BackgroundColor3 = Fly.stab and GREEN or OFF
         status.TextColor3 = who and C(0,200,255) or C(200,140,60)
@@ -26441,7 +27268,7 @@ end
 function F.buildTab_Copy(pages)
     local pg = pages["👯 COPY"]
     local C = Color3.fromRGB
-    local y = 6
+    local y = F.Log.build(pg, 6)
 
     local title = F.makeLabel(pg, "👯 COPY A PLAYER", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,22),
         C(255,80,180), Enum.TextXAlignment.Left, 14)
@@ -27667,7 +28494,7 @@ if LocalPlayer.Character then task.spawn(F.setupCharacter, LocalPlayer.Character
 F.own(LocalPlayer.CharacterAdded:Connect(function(c) task.spawn(F.setupCharacter, c) end))
 
 -- alt-tabbing away swallows the key-up: let go of anything still held
-F.own(UserInputService.WindowFocusReleased:Connect(function() F.releaseHeldRows(); pcall(Cut.altFocusLost) end))
+F.own(UserInputService.WindowFocusReleased:Connect(function() F.releaseHeldRows(); F.Body.block(false); pcall(Cut.altFocusLost) end))
 
 task.spawn(F.setupMusicRemote)
 task.spawn(F.setupMatchRemote)
