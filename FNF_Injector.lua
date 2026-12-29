@@ -23,6 +23,18 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.39.0
+      * NEW: FLIP (BINDS, key Insert). For poses that are turned to one side:
+        when you stand on the other side of your opponent they'd face away.
+        FLIP measures your poses while you play and turns your body so they
+        look as close to their mirror image as they can, with LEFT and RIGHT
+        swapped when that fits better. Pick what it flips: BINDS, CUTTER,
+        IDLE. Your real body turns, so everyone sees it. Your mic stays in
+        the hand it was in.
+      * NEW: CLEAN CUTS (CUTTER, under FAST TAPS). ON is how v7.38.1 plays:
+        notes with their own animations cut straight over. OFF blends each
+        one into the next a little, like before.
+
     v7.38.1
       * FIXED: a CUTTER set with its own animation for every note looked slow.
         Going from one note to the next, the old pose was faded out over
@@ -873,7 +885,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.38.1"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.39.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1290,6 +1302,19 @@ F.Body = {
     orbitDist = 12,        -- studs between the two of you
     orbitTime = 3,         -- seconds once round
 
+    -- FLIP (BINDS tab): poses that are turned to one side face the other way
+    flip = {
+        on = false, key = "Insert",
+        binds = true, cutter = true, idle = true,      -- what it flips
+        swap = "AUTO",     -- LEFT and RIGHT trade places: AUTO (when that looks more like a mirror), ON or OFF
+        auto = true,       -- measures your poses. Off: TURN says how far
+        deg  = 90,         -- TURN
+        seen = {},         -- [pose] = where your chest, head and hands are in it
+        -- live. off = how far you're turned now, put = how much of that your body's CFrame has
+        off = 0, put = 0, root = nil, src = nil, key_ = nil, hit = false, pose = {}, acc = {},
+        turn = nil, turnT = -10, over = false, overT = -10, idleT = nil, idleK = nil, shown = nil, deg_ = 0, swapped = false,
+    },
+
     -- live
     tookOn = false, starting = false,
     bounce = false, takeT = -10, orb = nil, guard = nil, gd = nil, lk = nil, pressT = -10, syncBpm = nil,
@@ -1323,6 +1348,7 @@ local Cut = {
     snap     = false,    -- skip straight to the pose, no motion at all
     sliceGen = 0,        -- bumps on every press so stale watchers bow out
     quick    = true,     -- FAST TAPS: tap faster than reach and each slice lands sooner
+    clean    = true,     -- CLEAN CUTS: a note with another animation cuts straight over. Off: they blend a little
     lastPress = 0,       -- when the last note was pressed
     emptyAt  = {},       -- [animId] = since when a press has been waiting for it
     dir      = nil,      -- the note whose slice is playing now
@@ -2540,7 +2566,7 @@ function CameraSystem:_update(dt)
         end
     end
     if not axis then
-        axis = pRoot.CFrame.LookVector * -1
+        axis = F.Body.unturned(pRoot).LookVector * -1
     end
 
     -- BODY MOVEMENT: you two swap places all the time, the camera stays on its side
@@ -2599,7 +2625,7 @@ function CameraSystem:_update(dt)
     if self.focusBias > 0.5 and oRoot then
         subjectPos, subjectCF, otherPos = oppPos, oRoot.CFrame, playerPos
     else
-        subjectPos, subjectCF, otherPos = playerPos, pRoot.CFrame, (oRoot and oppPos or playerPos)
+        subjectPos, subjectCF, otherPos = playerPos, F.Body.unturned(pRoot), (oRoot and oppPos or playerPos)
     end
 
     if mode == "PUSH" then
@@ -2617,7 +2643,7 @@ function CameraSystem:_update(dt)
     elseif mode == "OTS" and oRoot then
         -- behind the listener's shoulder, framed past them onto the singer
         local otherRoot = (subjectPos == oppPos) and pRoot or oRoot
-        local ocf = otherRoot.CFrame
+        local ocf = F.Body.unturned(otherRoot)
         desiredPos = ocf.Position
             - ocf.LookVector * 2.4
             + ocf.RightVector * 1.7
@@ -2655,7 +2681,7 @@ function CameraSystem:_update(dt)
 
     if self.soloBlend > 0.001 then
         local soloFocus = playerPos + Vector3.new(0, CAM_CFG.LookHeight + 0.5, 0)
-        local soloAxis = pRoot.CFrame.LookVector
+        local soloAxis = F.Body.unturned(pRoot).LookVector
         local soloPos = soloFocus - soloAxis * soloCamDist + Vector3.new(0, soloCamHeight, 0)
         local soloCFrame = CFrame.new(soloPos, soloFocus)
         desiredCFrame = desiredCFrame:Lerp(soloCFrame, self.soloBlend)
@@ -3181,6 +3207,7 @@ function Keys.rows()
     add(Pose.dodgeKey, "Dodge")
     add(F.Body.blockKey, "Block (hold)")
     add(F.Body.lookKey, "Look at opponent")
+    add(F.Body.flip.key, "Flip poses")
     add(Notes.key, "Hold streaks")
     add(Result.winKey, "Win")
     add(Result.loseKey, "Lose")
@@ -3504,7 +3531,7 @@ function Save.collect()
 
         cutterResponse = { reach = Cut.reach, snap = Cut.snap, reverse = Cut.reverse,
                            returnPause = Cut.returnPause, returnTime = Cut.returnTime,
-                           holdAfterReturn = Cut.holdAfterReturn, quick = Cut.quick,
+                           holdAfterReturn = Cut.holdAfterReturn, quick = Cut.quick, clean = Cut.clean,
                            frameFps = Cut.fr.fps, frameMake = Cut.fr.make,
                            frameLoop = Cut.fr.loop, frameSend = Cut.fr.resend },
         cutter = { id = cutterAnimId, slices = {
@@ -3633,6 +3660,7 @@ function Save.collect()
         pose = { reach = Pose.reach, snap = Pose.snap,
                  dodgeKey = Pose.dodgeKey, dodgeId = Pose.dodgeId, dodgeSpeed = Pose.dodgeSpeed },
         body = F.Body.save(),
+        flip = F.Body.flipSave(),
 
         hold = { enabled = Hold.enabled, duration = Hold.duration, shortAt = Hold.shortAt,
                  holdAll = Hold.holdAll, cutter = Hold.cutter, fadeOut = Hold.fadeOut,
@@ -3770,6 +3798,7 @@ function Save.apply(d, silentUi)
                 Cut.holdAfterReturn = d.cutterResponse.holdAfterReturn
             end
             if type(d.cutterResponse.quick) == "boolean" then Cut.quick = d.cutterResponse.quick end
+            if type(d.cutterResponse.clean) == "boolean" then Cut.clean = d.cutterResponse.clean end
             Cut.fr.fps = math.clamp(math.floor(num(d.cutterResponse.frameFps, Cut.fr.fps)), 1, 60)
             Cut.fr.make = math.clamp(math.floor(num(d.cutterResponse.frameMake, Cut.fr.make)), 1, Cut.fr.MAX)
             if type(d.cutterResponse.frameLoop) == "boolean" then Cut.fr.loop = d.cutterResponse.frameLoop end
@@ -3874,6 +3903,7 @@ function Save.apply(d, silentUi)
     sec("hold",    function() copyInto(Hold, d.hold) end)
     sec("pose",    function() copyInto(Pose, d.pose, { cache = true, owner = true }) end)
     sec("body",    function() F.Body.load(d.body, d.dash) end)      -- dash: a save from before v7.36.0
+    sec("flip",    function() F.Body.flipLoad(d.flip) end)
     sec("notes",   function() copyInto(Notes, d.notes, { held = true }) end)
     sec("video",   function() copyInto(Vid, d.video) end)
     sec("result",  function() copyInto(Result, d.result) end)
@@ -5006,7 +5036,7 @@ function Ride.apply(forReplication)
     end
     local off = Ride.offsetCF()
     local cf = base * off
-    root.CFrame = cf
+    root.CFrame = F.Body.turned(cf)
 
     -- Velocity of the exact spot you're standing on (spin included), so the
     -- smoothing on other screens carries you around a turn between updates
@@ -5213,7 +5243,7 @@ function Ride.step(dt)
     -- ---- effects ----
     local accel = (vel - Ride.lastVel) / dt
     Ride.lastVel = vel
-    Ride.lateralG = Ride.lateralG + ((accel:Dot(root.CFrame.RightVector) / 60) - Ride.lateralG)
+    Ride.lateralG = Ride.lateralG + ((accel:Dot(F.Body.unturned(root).RightVector) / 60) - Ride.lateralG)
         * (1 - math.exp(-8 * dt))
 
     Ride.speed = vel.Magnitude
@@ -5271,7 +5301,7 @@ function Ride.lock()
     end
 
     -- capture where we are relative to it, right now
-    local rel = part.CFrame:ToObjectSpace(root.CFrame)
+    local rel = part.CFrame:ToObjectSpace(F.Body.unturned(root))
     Ride.part = part
     Ride.localPos = rel.Position
     local look = rel.LookVector
@@ -6032,7 +6062,7 @@ function Fly.start()
     Fly.snapNow, Fly.snapShort, Fly.snapLater, Fly.camOff = false, nil, false, nil
     Fly.posing = false
     Fly.float.amp, Fly.bobK = 0, floating and 0 or 1
-    local look = root.CFrame.LookVector
+    local look = F.Body.unturned(root).LookVector
     local flat = Vector3.new(look.X, 0, look.Z)
     Fly.rot = CFrame.lookAt(Fly.ZERO, (flat.Magnitude > 1e-3) and flat.Unit or Vector3.new(0, 0, -1))
     Fly.partnerT, Fly.partnerRoot, Fly.facing = 0, nil, ""
@@ -6081,9 +6111,9 @@ function Fly.stop(reason)
     if root and root.Parent then
         pcall(function()
             -- stand up straight again (mid-spin: the way you were facing, not the way you're turned)
-            local look = (Air.spinSt.ang ~= 0 or quiet) and Fly.rot.LookVector or root.CFrame.LookVector
+            local look = (Air.spinSt.ang ~= 0 or quiet) and Fly.rot.LookVector or F.Body.unturned(root).LookVector
             local flat = Vector3.new(look.X, 0, look.Z)
-            if flat.Magnitude > 1e-3 then root.CFrame = CFrame.lookAt(root.Position, root.Position + flat) end
+            if flat.Magnitude > 1e-3 then root.CFrame = F.Body.turned(CFrame.lookAt(root.Position, root.Position + flat)) end
             root.AssemblyAngularVelocity = Fly.ZERO
             -- stopped in the middle of a pose's move: its speed doesn't throw you
             local v = root.AssemblyLinearVelocity
@@ -6313,7 +6343,7 @@ function Fly.step(dt)
         local flying, level = Air.roamRot(dt)
         if flying then rot, Fly.rot = flying, level end
     end
-    Air.vibrate(root, rot, dt, now)        -- root.CFrame: shaking in a clash, else just turned
+    Air.vibrate(root, F.Body.turned(rot), dt, now)        -- root.CFrame: shaking in a clash, else just turned
     Air.show.redraw()                      -- turned after the show drew you: drawn again where it had you
     root.AssemblyAngularVelocity = Fly.ZERO
 
@@ -8263,6 +8293,8 @@ do
                 local show = S.facing(f, other - pos, dt)
                 local sp = S.spin(f.spin, rate, axis, dt)
                 if sp then show = show * sp end
+                local X = F.Body.flip
+                if X.put ~= 0 and f.root == X.root then show = show * CFrame.Angles(0, X.put, 0) end      -- FLIP
                 rot = (e >= 1) and show or rot:Lerp(show, e)
             end
             local cf = CFrame.new(pos) * rot
@@ -8959,7 +8991,7 @@ function Fall.start()
     -- already falling (ejected): carry on from that speed
     Fall.vy = math.clamp(root.AssemblyLinearVelocity.Y, -Fall.MPH_MAX * Fall.MPH, 0)
     Fall.kp, Fall.kv = Fall.ZERO, Fall.ZERO
-    Fall.faceDir = Fall.flat(root.CFrame.LookVector, Vector3.new(0, 0, -1))
+    Fall.faceDir = Fall.flat(F.Body.unturned(root).LookVector, Vector3.new(0, 0, -1))
     Fall.rot = CFrame.lookAt(Fall.ZERO, Fall.faceDir)
     Fall.syncOff, Fall.note, Fall.gapNow, Fall.mphNow = nil, nil, nil, 0
     Fall.t0 = os.clock()
@@ -9021,8 +9053,8 @@ function Fall.stop(reason)
     if root and root.Parent then
         pcall(function()
             -- stand up straight again
-            local flat = Fall.flat(root.CFrame.LookVector, nil)
-            if flat then root.CFrame = CFrame.lookAt(root.Position, root.Position + flat) end
+            local flat = Fall.flat(F.Body.unturned(root).LookVector, nil)
+            if flat then root.CFrame = F.Body.turned(CFrame.lookAt(root.Position, root.Position + flat)) end
             root.AssemblyAngularVelocity = Fall.ZERO
         end)
     end
@@ -9187,7 +9219,7 @@ function Fall.step(dt)
     local flat = Vector3.new(vel.X, 0, vel.Z)
     if flat.Magnitude > Fall.SIDE_MAX then flat = flat.Unit * Fall.SIDE_MAX end
     lv.VectorVelocity = Vector3.new(flat.X, math.clamp(vel.Y, -fastest - 20, Fall.UP_MAX + 5), flat.Z)
-    root.CFrame = CFrame.new(root.Position) * rot
+    root.CFrame = CFrame.new(root.Position) * F.Body.turned(rot)
     root.AssemblyAngularVelocity = Fall.ZERO
 
     -- 5) what only you see
@@ -9432,7 +9464,7 @@ function S.feetHere()
     local feet = root.Position - UP * Fall.standHeight(hum, root)
     local fy = S.floorY(root.Position, 0, 60)
     if fy then feet = Vector3.new(feet.X, fy, feet.Z) end
-    return feet, S.flat(root.CFrame.LookVector, Vector3.new(0, 0, -1))
+    return feet, S.flat(F.Body.unturned(root).LookVector, Vector3.new(0, 0, -1))
 end
 
 function S.setHere(name)
@@ -10218,7 +10250,7 @@ function S.play(what)
     lv.VectorVelocity = ZERO
     lv.Parent = root
 
-    local look = S.flat(root.CFrame.LookVector, P.dir)
+    local look = S.flat(F.Body.unturned(root).LookVector, P.dir)
     local R = {
         what = what, kind = kind, P = P, segs = {}, i = 1, t = 0, u = 0, go = false,
         root = root, hum = hum, att = att, lv = lv, auto = F.Body.turnWas(hum),
@@ -11982,7 +12014,7 @@ function Result.lose()
         local a = math.random() * math.pi * 2
         dir = Vector3.new(math.cos(a), 0, math.sin(a))
     else
-        dir = -root.CFrame.LookVector
+        dir = -F.Body.unturned(root).LookVector
     end
     dir = Vector3.new(dir.X, 0, dir.Z)
     dir = (dir.Magnitude > 1e-3) and dir.Unit or -root.CFrame.LookVector
@@ -12031,21 +12063,24 @@ function F.notePress(row, copied)
     Chars.sing(row.dir)
     -- NPC RAP with YOU POSE TOO off: only the NPC poses
     local npcOnly = (not copied) and Copy.npcOnly()
-    local cSlice, cId
-    if cutterEnabled then cSlice, cId = F.cutterPick(row.dir) end
+    local cSlice, cId, _, npSlice, npId
+    if cutterEnabled then cSlice, cId, _, npSlice, npId = F.cutterPick(row.dir, F.Body.flipDir(row.dir, "cutter")) end
     if cutterEnabled and (cId or "") ~= "" then
         if not npcOnly then F.cutterPlaySlice(row.dir, cSlice, cId) end
-        if not copied then Copy.npcPress(row, cId, cSlice) end
+        if not copied then Copy.npcPress(row, npId, npSlice) end
     else
-        local chosenId = F.rollBindingAnimId(row)
+        local from = F.flipRow(row)            -- FLIP: LEFT shows RIGHT's
+        local chosenId = F.rollBindingAnimId(from)
         if not npcOnly then
             if Hold.track then Hold.clear(false) end
             for _, track in pairs(animTracks) do
                 if track.IsPlaying then track:Stop(0) end
             end
-            F.playAnim(row.key, chosenId, row.speedMult, row.holdLoop)
+            F.playAnim(row.key, chosenId, from.speedMult, from.holdLoop)
         end
-        if not copied then Copy.npcPress(row, chosenId) end
+        if not copied then
+            Copy.npcPress(row, (from ~= row and Copy.npc.clone) and F.rollBindingAnimId(row) or chosenId)
+        end
     end
 
     F.hitArrow(row.dir)
@@ -12108,6 +12143,26 @@ function F.rowForDir(dir)
         if row.dir == dir then return row end
     end
     return nil
+end
+
+-- The bind whose animation a press of this one shows: with FLIP trading LEFT
+-- and RIGHT it's the one across (your second LEFT key: the second RIGHT one).
+function F.flipRow(row)
+    local show = F.Body.flipDir(row.dir, "binds")
+    if show == row.dir then return row end
+    local nth = 0
+    for _, b in ipairs(CurrentBindings) do
+        if b.dir == row.dir then nth = nth + 1 end
+        if b == row then break end
+    end
+    local found
+    for _, b in ipairs(CurrentBindings) do
+        if b.dir == show and (b.id or "") ~= "" then
+            found, nth = b, nth - 1
+            if nth <= 0 then break end
+        end
+    end
+    return found or row
 end
 
 -- ============================================================
@@ -13619,10 +13674,10 @@ function Tug.lineAt(side, point)
     if side == "MINE" then
         if them then out = Tug.flat(point - them.Position) end
         if out.Magnitude < 1 and me then out = Tug.flat(point - me.Position) end
-        if out.Magnitude < 1 and me then out = Tug.flat(me.CFrame.LookVector) * -1 end
+        if out.Magnitude < 1 and me then out = Tug.flat(F.Body.unturned(me).LookVector) * -1 end
     else
         if me then out = Tug.flat(point - me.Position) end
-        if out.Magnitude < 1 and me then out = Tug.flat(me.CFrame.LookVector) end
+        if out.Magnitude < 1 and me then out = Tug.flat(F.Body.unturned(me).LookVector) end
     end
     if out.Magnitude < 1e-3 then out = Vector3.new(0, 0, 1) end
     return { pos = Tug.ground(point), out = out.Unit }
@@ -15230,6 +15285,7 @@ function F.playAnim(key, assetId, speedMult, holdLoop)
     local track = F.getTrack(assetId, wantLooped)
     if not track then return end
     animTracks[key] = track
+    F.Body.flipPose("binds", assetId)
 
     if wantLooped then
         track:Play(BLEND_IN)
@@ -15669,10 +15725,14 @@ function F.cutterActive(dir)
 end
 
 -- Every note press: pick the slice, then count the run of notes.
-function F.cutterPick(dir)
+-- show: the note whose slice you're seen in, when FLIP trades LEFT and RIGHT.
+-- The last two are the slice and animation without that (for the NPC).
+function F.cutterPick(dir, show)
     local now = os.clock()
     if now - Cut.streakAt > Cut.altBreak then Cut.streak = 0 end
-    local slice, id, isAlt = F.cutterActive(dir)
+    local slice, id, isAlt = F.cutterActive(show or dir)
+    local plain, plainId = slice, id
+    if show and show ~= dir then plain, plainId = F.cutterActive(dir) end
     Cut.streak = Cut.streak + 1
     Cut.streakAt = now
     Cut.streakGen = Cut.streakGen + 1
@@ -15682,7 +15742,7 @@ function F.cutterPick(dir)
         if Cut.streakGen == my then Cut.streak = 0; Cut.altSync() end
     end)
     Cut.altSync()
-    return slice, id, isAlt
+    return slice, id, isAlt, plain, plainId
 end
 
 -- Show whether ALT is on, and say so when it changes.
@@ -16103,10 +16163,11 @@ function F.cutterPlaySlice(dir, slice, id)
     -- the old one out shows a mix of the two just when the new one hits, and
     -- tapping fast it never gets out of the mix. The old one goes once the new
     -- one is on (below), so you're never seen without a pose in between.
+    -- CLEAN CUTS off: that mix is what you want.
     local old = cutterTrack
     if old and (old == tr or not (old.IsPlaying or old.WeightCurrent > 0.01)) then old = nil end
     if old and Hold.track == old then Hold.detach() end
-    if old and tr.Length <= 0 then                   -- nothing to cut to yet
+    if old and (tr.Length <= 0 or not (Cut.clean or frames)) then      -- nothing to cut to yet, or a blend
         pcall(function() old:Stop(frames and 0 or 0.05) end)
         old = nil
     end
@@ -16116,6 +16177,7 @@ function F.cutterPlaySlice(dir, slice, id)
     end
     cutterTrack = tr
     Cut.dir = dir
+    F.Body.flipPose("cutter", id, slice.stop)
 
     -- every press gets its own generation; any watcher from an earlier press
     -- sees the number change and quits, so it can't freeze THIS slice
@@ -16505,7 +16567,7 @@ function Chars.anchorFromMe()
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     if not root then return nil end
-    local look = root.CFrame.LookVector
+    local look = F.Body.unturned(root).LookVector
     local flat = Vector3.new(look.X, 0, look.Z)
     if flat.Magnitude < 1e-3 then flat = Vector3.new(0, 0, -1) end
     return CFrame.lookAt(root.Position, root.Position + flat.Unit)
@@ -16721,6 +16783,8 @@ end
 function D.say()
     if D.refreshUI then pcall(D.refreshUI) end
     if D.paintLook then pcall(D.paintLook) end
+    if D.paintFlip then pcall(D.paintFlip) end
+    if D.paintFlipCut then pcall(D.paintFlipCut) end
 end
 
 -- ---------- sums ----------
@@ -16799,7 +16863,7 @@ function D.setBox(pinned)
     if not root then return false end
     local me, r = D.flat(root.Position), D.foe()
     local them = r and D.flat(r.Position)
-    local ax = D.flat(root.CFrame.LookVector)
+    local ax = D.flat(D.unturned(root).LookVector)
     ax = (ax.Magnitude > 0.05) and ax.Unit or Vector3.new(0, 0, -1)
     local c = me + ax * math.min(D.dist, D.size / 2 - 2)
     if them and (them - me).Magnitude <= D.FAR then
@@ -16889,7 +16953,7 @@ function D.grab()
     local why, root, hum = D.blocked()
     if why then return false, why end
     local stand = Fall.standHeight(hum, root)
-    local p, look = root.Position, root.CFrame.LookVector
+    local p, look = root.Position, D.unturned(root).LookVector
     if Fly.enabled then return D.take(root, hum, stand, p, look) end
     local gy = S.floorY(p, 0, stand + 8)
     if not gy then return false, "no ground under you" end
@@ -16991,7 +17055,7 @@ function D.letGo()
     pcall(function() R.att:Destroy() end)
     if R.root.Parent then
         pcall(function()
-            R.root.CFrame = CFrame.new(R.root.Position) * CFrame.Angles(0, R.yaw, 0)      -- upright
+            R.root.CFrame = D.turned(CFrame.new(R.root.Position) * CFrame.Angles(0, R.yaw, 0))      -- upright
             R.root.AssemblyLinearVelocity = ZERO
             R.root.AssemblyAngularVelocity = ZERO
         end)
@@ -17016,13 +17080,16 @@ end
 
 -- these run on when nothing has your body: they take it, or turn it, when it's free
 function D.keep()
-    return D.look or D.bounce or D.orb ~= nil or D.guard ~= nil
+    return D.look or D.bounce or D.orb ~= nil or D.guard ~= nil or D.flip.on or D.flip.off ~= 0 or D.flip.put ~= 0 or D.lk ~= nil
 end
 
 function D.putAway()
     D.block(false)
     D.on, D.look, D.bounce, D.orb, D.refreshUI, D.refreshAnim, D.syncBpm = false, false, false, nil, nil, nil, nil
+    D.flip.on, D.paintFlip, D.paintFlipCut = false, nil, nil
     D.quit()
+    D.flipDrop()
+    D.unbind()
     D.lookOff()
     D.drawBox()
 end
@@ -17053,6 +17120,7 @@ function D.onKey(kn)
     if kn == Pose.dodgeKey then D.dodge() end
     if kn == D.blockKey then D.block(true) end
     if kn == D.lookKey then D.setLook(not D.look) end
+    if kn == D.flip.key then D.setFlip(not D.flip.on) end
     if kn == D.bounceKey then D.setBounce(not D.bounce) end
     if kn == D.orbitKey then D.orbit() end
 end
@@ -17090,24 +17158,373 @@ function D.lookOff()
     pcall(function() L.hum.AutoRotate = L.auto end)
 end
 
+-- shift lock and first person: the game keeps you turned the way you look
+function D.camTurns()
+    if D.settings == nil then
+        local ok, g = pcall(function() return UserSettings():GetService("UserGameSettings") end)
+        D.settings = ok and g or false
+    end
+    if not D.settings then return false end
+    local ok, v = pcall(function() return D.settings.RotationType end)
+    return ok and v == Enum.RotationType.CameraRelative
+end
+
 -- Only your turning is taken: you walk, jump and get pushed as always.
 -- (A cut faces them by itself, and so does FLY.)
+-- FLIP needs your turning too: without LOOK you turn the way Roblox turns you.
 function D.lookStep(dt)
-    if not (D.look or D.lk) then return end
+    local X = D.flip
+    local turned = X.off ~= 0 or X.put ~= 0
+    if not (D.look or D.lk or turned) then return end
     local root, hum = S.body()
-    local r = D.look and root and hum and hum.Health > 0 and D.foe() or nil
-    if not r or D.R or Fly.enabled or Fall.on or S.on or Ride.enabled or hum.Sit or hum.PlatformStand or root.Anchored
-        or (root.AssemblyRootPart and root.AssemblyRootPart ~= root) then return D.lookOff() end
-    local v = D.flat(r.Position - root.Position)
-    if v.Magnitude > D.FAR * 1.5 then return D.lookOff() end           -- they're gone: turn as you like
+    if not root or not hum or hum.Health <= 0 or D.R or Fly.enabled or Fall.on or S.on or Ride.enabled or hum.Sit
+        or hum.PlatformStand or root.Anchored or (root.AssemblyRootPart and root.AssemblyRootPart ~= root) then return D.lookOff() end
+    local r = D.look and D.foe() or nil
+    local v = r and D.flat(r.Position - root.Position) or nil
+    if v and v.Magnitude > D.FAR * 1.5 then v = nil end                -- they're gone: turn as you like
+    if not (v or turned) then return D.lookOff() end
     if not D.lk or D.lk.hum ~= hum then D.lk = { hum = hum, auto = hum.AutoRotate } end
     if hum.AutoRotate then hum.AutoRotate = false end
-    if v.Magnitude < 0.5 then return end
-    local look = root.CFrame.LookVector
-    local off = D.wrap(math.atan2(-v.X, -v.Z) - math.atan2(-look.X, -look.Z))
-    if math.abs(off) < 0.005 then return end
-    local cf = root.CFrame
-    root.CFrame = CFrame.new(cf.Position) * CFrame.Angles(0, off * (1 - math.exp(-dt * 16)), 0) * cf.Rotation
+    local to, k = nil, 1 - math.exp(-dt * 16)
+    if v then
+        if v.Magnitude >= 0.5 then to = v end
+    elseif D.lk.auto then
+        local cam = Workspace.CurrentCamera
+        if cam and D.camTurns() then
+            to, k = D.flat(cam.CFrame.LookVector), 1
+        else
+            to = D.flat(hum.MoveDirection)
+        end
+        if to.Magnitude < 0.05 then to = nil end
+    end
+    local cf, new = D.unturned(root), false
+    if to then
+        local look = cf.LookVector
+        local off = D.wrap(math.atan2(-to.X, -to.Z) - math.atan2(-look.X, -look.Z))
+        if math.abs(off) >= 0.005 then
+            cf, new = CFrame.new(cf.Position) * CFrame.Angles(0, off * k, 0) * cf.Rotation, true
+        end
+    end
+    if new or X.off ~= X.put then root.CFrame = D.turned(cf) end
+end
+
+-- ---------- FLIP ----------
+-- A pose that's turned to one side faces away when you stand on the other side
+-- of your opponent. Others only ever see an animation the way it was made, so a
+-- mirrored one can't be shown to them. Your body they do see: a pose turned 40
+-- degrees to the left, on a body turned 80 to the right, faces 40 to the right.
+-- LEFT and RIGHT may trade places too, the same as FNF does for a flipped
+-- character: a lean towards them turns into a lean away once you're turned round.
+-- What it looks at: your chest's front, your head, your face, your two hands.
+D.FLIP_W = { 1, 0.5, 1, 0.5, 0.5 }     -- how much each counts
+D.FLIP_M = { 1, 2, 3, 5, 4 }           -- and which one it is in the mirror
+D.SWAPS = { AUTO = true, ON = true, OFF = true }
+D.FLIPS = { "on", "key", "binds", "cutter", "idle", "swap", "auto", "deg" }
+
+-- cf with FLIP's turn on it: whatever writes your body's CFrame puts this in
+function D.turned(cf)
+    local X = D.flip
+    X.put = X.off
+    if X.off == 0 then return cf end
+    return cf * CFrame.Angles(0, X.off, 0)
+end
+
+-- how you'd stand without it: whatever needs the way you face reads this
+function D.unturned(root)
+    local X = D.flip
+    if X.put == 0 or root ~= X.root then return root.CFrame end
+    return root.CFrame * CFrame.Angles(0, -X.put, 0)
+end
+
+-- straight again, at once
+function D.flipDrop()
+    local X = D.flip
+    local root = X.root
+    if X.put ~= 0 and root and root.Parent then pcall(function() root.CFrame = D.unturned(root) end) end
+    X.off, X.put, X.src, X.key_ = 0, 0, nil, nil
+end
+
+function D.setFlip(on)
+    D.flip.on = on
+    if on then D.bind() end
+    F.notify(on and "Flipped: your poses face the other way" or "Flip off", on and "success" or "info")
+    D.say()
+end
+
+-- the note whose pose a press of dir shows (what: "binds" or "cutter")
+function D.flipDir(dir, what)
+    local X = D.flip
+    if not (X.on and X[what]) or X.swap == "OFF" or (dir ~= "LEFT" and dir ~= "RIGHT") then return dir end
+    if X.swap == "AUTO" then
+        local _, swap = D.flipSolve(what)
+        if not swap then return dir end
+    end
+    return dir == "LEFT" and "RIGHT" or "LEFT"
+end
+
+-- a note just put you in this pose
+function D.flipKey(id, at) return tostring(id) .. "@" .. (at and string.format("%.2f", at) or "end") end
+function D.flipPose(what, id, at)
+    local X = D.flip
+    X.hit = true
+    if X.on then X.pose[what] = D.flipKey(id, at) end
+end
+
+-- Is another animation showing over this one (a walk or an emote over your idle)?
+function D.flipRank(t)
+    local p = t.Priority
+    return p == Enum.AnimationPriority.Core and -1 or p.Value
+end
+function D.flipOver(t)
+    local ok, over = pcall(function()
+        local mine = D.flipRank(t)
+        for _, o in ipairs(animator:GetPlayingAnimationTracks()) do
+            if o ~= t and o.WeightTarget > 0.05 then
+                local k = D.flipRank(o)
+                if k > mine or (k == mine and t ~= idleTrack) then return true end
+            end
+        end
+        return false
+    end)
+    return ok and over
+end
+
+-- what you're seen in right now: "cutter", "binds" or "idle", its track, and which pose it is
+function D.flipSource(now)
+    local X = D.flip
+    if cutterTrack and cutterTrack.IsPlaying then return "cutter", cutterTrack, X.pose.cutter end
+    for _, t in pairs(animTracks) do
+        if t.IsPlaying then return "binds", t, X.pose.binds end
+    end
+    local t = idleTrack
+    if not t or not t.IsPlaying then return nil end
+    if now - X.overT > 0.1 then X.over, X.overT = D.flipOver(t), now end
+    if X.over then return nil end
+    if X.idleT ~= t then
+        local id
+        pcall(function() id = tostring(t.Animation.AnimationId):match("%d+") end)
+        X.idleT, X.idleK = t, id and (id .. "@idle") or nil
+    end
+    return "idle", t, X.idleK
+end
+
+-- The pose you're in, seen from above in your body's own space: two numbers for
+-- each thing it looks at, how far to the front and how far to the left.
+function D.flipLook(root)
+    local char, out = root.Parent, {}
+    if not char then return nil end
+    local function part(a, b)
+        local p = char:FindFirstChild(a) or char:FindFirstChild(b)
+        return p and p:IsA("BasePart") and p or nil
+    end
+    local function put(at)
+        local p = root.CFrame:PointToObjectSpace(at)
+        table.insert(out, -p.Z)
+        table.insert(out, -p.X)
+    end
+    local chest, head = part("UpperTorso", "Torso"), part("Head", "Head")
+    if not chest or not head then return nil end
+    local left, right = part("LeftHand", "Left Arm") or chest, part("RightHand", "Right Arm") or chest
+    put(chest.CFrame.Position + chest.CFrame.LookVector * 1.5)
+    put(head.CFrame.Position)
+    put(head.CFrame.Position + head.CFrame.LookVector)
+    put(left.CFrame.Position)
+    put(right.CFrame.Position)
+    return out
+end
+
+-- the poses of what you're seen in, by note
+function D.flipSet(src)
+    local out = {}
+    if src == "cutter" then
+        for _, dir in ipairs(ARROW_ORDER) do
+            local s, id = F.cutterActive(dir)
+            if s and (id or "") ~= "" then out[dir] = { D.flipKey(id, s.stop) } end
+        end
+    elseif src == "binds" then
+        for _, row in ipairs(CurrentBindings) do
+            local list = out[row.dir] or {}
+            out[row.dir] = list
+            for _, id in ipairs(F.animPool(row)) do table.insert(list, D.flipKey(id)) end
+        end
+    elseif D.flip.idleK then
+        out.IDLE = { D.flip.idleK }
+    end
+    return out
+end
+
+-- How well pose a, turned round, can pass for the mirror image of pose b. The
+-- angle of the answer is the turn that does it best, its length is how well.
+function D.flipMatch(a, b)
+    local x, y = 0, 0
+    for i, w in ipairs(D.FLIP_W) do
+        local j = D.FLIP_M[i]
+        local af, al, bf, bl = a[2 * i - 1], a[2 * i], b[2 * j - 1], b[2 * j]
+        x, y = x + w * (af * bf - al * bl), y - w * (af * bl + al * bf)
+    end
+    return x, y
+end
+
+-- The turn for a whole set (one for all its notes, so you're turned once instead
+-- of twisting on every note), and whether LEFT and RIGHT should trade places.
+-- nil = none of it seen yet.
+function D.flipSolve(src)
+    local X, at = D.flip, {}
+    for dir, list in pairs(D.flipSet(src)) do
+        local sum, n = {}, 0
+        for _, k in ipairs(list) do
+            local c = X.acc[k]
+            local p = X.seen[k] or c
+            if p then
+                n = n + 1
+                for i = 1, 10 do sum[i] = (sum[i] or 0) + p[i] / (X.seen[k] and 1 or c.t) end
+            end
+        end
+        if n > 0 then
+            for i = 1, 10 do sum[i] = sum[i] / n end
+            at[dir] = sum
+        end
+    end
+    local x, y = 0, 0
+    for _, dir in ipairs({ "IDLE", "DOWN", "UP" }) do
+        if at[dir] then
+            local a, b = D.flipMatch(at[dir], at[dir])
+            x, y = x + a, y + b
+        end
+    end
+    local L, R = at.LEFT, at.RIGHT
+    if L and R then
+        -- LEFT should look like RIGHT in the mirror. Either LEFT itself comes closest to that, or RIGHT does
+        local a, b = D.flipMatch(L, R)
+        local px, py = x + 2 * a, y + 2 * b
+        local c, d = D.flipMatch(L, L)
+        local e, f = D.flipMatch(R, R)
+        local sx, sy = x + c + e, y + d + f
+        local swap = X.swap == "ON"
+        if X.swap == "AUTO" then
+            local function good(u, v)
+                if X.auto then return math.sqrt(u * u + v * v) end
+                return u * math.cos(math.rad(X.deg)) + v * math.sin(math.rad(X.deg))
+            end
+            swap = good(sx, sy) > good(px, py) + 0.02 * math.abs(good(px, py)) + 0.01
+        end
+        if swap then return math.atan2(sy, sx), true end
+        return math.atan2(py, px), false
+    end
+    if x ~= 0 or y ~= 0 then return math.atan2(y, x), false end
+    local one = L or R
+    if not one then return nil, false end
+    x, y = D.flipMatch(one, one)
+    return math.atan2(y, x) * 0.5, false                               -- half of it may just be that note's own way
+end
+
+-- AUTO: how far to turn you. Your idle and your notes nearly the same way round:
+-- one turn for both, so you don't shift between them.
+function D.flipTurn(src)
+    local X = D.flip
+    local notes = (cutterEnabled and X.cutter and "cutter") or (not cutterEnabled and X.binds and "binds") or nil
+    local a = D.flipSolve(src)
+    if src == "idle" then
+        local n = notes and D.flipSolve(notes)
+        if n and a and math.abs(D.wrap(n - a)) < math.rad(40) then a = n end
+    elseif not a and X.idle and X.idleK then
+        a = D.flipSolve("idle")
+    end
+    a = a or 0
+    return math.abs(a) < math.rad(6) and 0 or a                        -- as good as straight
+end
+
+function D.flipStep(dt)
+    local X = D.flip
+    if not X.on and X.off == 0 and X.put == 0 then return end
+    local now = os.clock()
+    local root, hum = S.body()
+    if root ~= X.root then X.root, X.off, X.put, X.src, X.key_ = root, 0, 0, nil, nil end      -- a new body
+    if not root or not hum or hum.Health <= 0 or S.on or hum.Sit or root.Anchored
+        or (hum.PlatformStand and not (D.R or Fly.enabled or Fall.on or Ride.enabled))
+        or (root.AssemblyRootPart and root.AssemblyRootPart ~= root) then
+        X.off, X.put, X.src, X.key_ = 0, 0, nil, nil                   -- something else has you
+        return
+    end
+
+    local src, t, key = D.flipSource(now)
+    -- the first times you're in a pose: measure it, from what's really on screen
+    local new = false
+    if X.on and key and key == X.key_ and not X.seen[key] and t.WeightCurrent > 0.9 and not D.flipOver(t) then
+        local p = D.flipLook(root)
+        if p then
+            local c = X.acc[key] or { t = 0 }
+            X.acc[key], new = c, true
+            c.t = c.t + dt
+            for i = 1, 10 do c[i] = (c[i] or 0) + p[i] * dt end
+            local need = 0.5
+            if src == "idle" then need = math.clamp(t.Length / math.max(math.abs(t.Speed), 0.05), 1, 4) end      -- once round
+            if c.t >= need then
+                for i = 1, 10 do p[i] = math.floor(c[i] / c.t * 100 + 0.5) / 100 end
+                X.seen[key], X.acc[key] = p, nil
+            end
+        end
+    end
+    X.key_ = key
+
+    local want, note = 0, src == "cutter" or src == "binds"
+    local fresh = new or X.hit or src ~= X.src
+    if X.on and src and X[src] then
+        if X.auto then
+            if fresh or not X.turn or now - X.turnT > 0.5 then X.turn, X.turnT = D.flipTurn(src), now end
+            want = X.turn
+        else
+            want = math.rad(X.deg)
+        end
+    end
+    -- a note: turned that same frame, the pose jumps there too. Back to your idle it glides, like the pose does
+    local d = D.wrap(want - X.off)
+    if (note and (X.hit or src ~= X.src)) or math.abs(d) < 0.003 then X.off = want
+    else X.off = D.wrap(X.off + d * (1 - math.exp(-dt * 16))) end
+    X.src, X.hit = src, false
+
+    local shown = X.shown
+    if X.on and src and X[src] then
+        shown = math.floor(math.deg(want) + 0.5)
+        if note then
+            if fresh then X.swapped = D.flipDir("LEFT", src) == "RIGHT" end
+            shown = shown .. (X.swapped and "s" or "")
+        end
+    end
+    if shown ~= X.shown then
+        X.shown, X.deg_ = shown, math.floor(math.deg(want) + 0.5)
+        if D.paintFlip then pcall(D.paintFlip) end
+    end
+end
+
+function D.flipSave()
+    local X, t = D.flip, {}
+    for _, k in ipairs(D.FLIPS) do t[k] = X[k] end
+    t.seen = X.seen
+    return t
+end
+
+function D.flipLoad(t)
+    if type(t) ~= "table" then return end
+    local X = D.flip
+    for _, k in ipairs(D.FLIPS) do
+        if type(t[k]) == type(X[k]) and t[k] == t[k] then X[k] = t[k] end
+    end
+    X.deg = math.clamp(X.deg, -180, 180)
+    if not D.SWAPS[X.swap] then X.swap = "AUTO" end
+    if type(t.seen) == "table" then
+        local n = 0
+        X.seen, X.acc, X.turn = {}, {}, nil
+        for k, v in pairs(t.seen) do
+            local good = type(k) == "string" and type(v) == "table" and n < 300
+            for i = 1, 10 do
+                if good and not (type(v[i]) == "number" and math.abs(v[i]) < 100) then good = false end
+            end
+            if good then X.seen[k], n = v, n + 1 end
+        end
+    end
+    if X.on then D.bind() end
+    D.say()
 end
 
 -- ---------- where a move may end ----------
@@ -17416,7 +17833,7 @@ function D.note(dir)
     end
     R.lastT, R.free, R.stay = now, nil, -10
     if D.rushing() and D.blink(dir) then return end
-    if not D.cut(dir) then R.leanV = R.leanV + D.flat(R.root.CFrame.LookVector) * 6 end      -- no room at all: just a jab
+    if not D.cut(dir) then R.leanV = R.leanV + D.flat(D.unturned(R.root).LookVector) * 6 end      -- no room at all: just a jab
 end
 
 -- They hit one: a step back, unless you're moving yourself
@@ -17705,7 +18122,7 @@ function D.push(studs)
             end
         end
     end
-    R.leanV = R.leanV - D.flat(R.root.CFrame.LookVector) * 5           -- no room behind you: it only rocks you
+    R.leanV = R.leanV - D.flat(D.unturned(R.root).LookVector) * 5           -- no room behind you: it only rocks you
 end
 
 -- ---------- BOUNCE ----------
@@ -17952,7 +18369,8 @@ function D.bind()
         local ok, err = pcall(D.step, math.clamp(dt, 1 / 2000, 1 / 15))      -- a lag spike makes it wait, not jump
         if not ok then
             F.log("body movement: " .. tostring(err))
-            D.look, D.bounce, D.orb, D.guard = false, false, nil, nil
+            D.look, D.bounce, D.orb, D.guard, D.flip.on = false, false, nil, nil, false
+            pcall(D.flipDrop)
             D.lookOff()
             D.quit()
             D.say()
@@ -17967,6 +18385,7 @@ function D.unbind()
 end
 
 function D.step(dt)
+    D.flipStep(dt)
     if D.orb then
         if not D.flying() then
             D.orb = nil                                                -- you landed
@@ -18121,7 +18540,7 @@ function D.carry(dt)
         cf = cf * CFrame.Angles(R.pitch, 0, 0)
     end
     if tilt > 0.01 then cf = CFrame.fromAxisAngle(UP:Cross(R.lean.Unit), tilt) * cf end
-    root.CFrame = CFrame.new(pos) * cf
+    root.CFrame = CFrame.new(pos) * D.turned(cf)
     root.AssemblyLinearVelocity = R.vel
     root.AssemblyAngularVelocity = ZERO
     R.lv.VectorVelocity = R.vel
@@ -21814,7 +22233,7 @@ function F.buildTab_Binds(pages)
     local dgY = prY + 124
     local B = F.Body
     F.buildLookSection(pg1, dgY)
-    dgY = dgY + 98
+    dgY = F.buildFlipSection(pg1, dgY + 98)
     F.makeDivider(pg1, dgY, Color3.fromRGB(80,220,255))
     local dgTitle = F.makeLabel(pg1, "ATTACK / DODGE / BLOCK", UDim2.new(0,8,0,dgY+6),
         UDim2.new(1,-16,0,20), Color3.fromRGB(80,220,255), Enum.TextXAlignment.Left, 12)
@@ -23327,8 +23746,32 @@ function F.buildTab_Cutter(pages)
         UDim2.new(0,142,0,rY+120), UDim2.new(1,-150,0,26), C(120,120,140), Enum.TextXAlignment.Left, 9)
     qtNote.TextWrapped = true
 
+    local ccBtn = F.makeBtn(pg, Cut.clean and "CLEAN CUTS: ON" or "CLEAN CUTS: OFF",
+        UDim2.new(0,8,0,rY+152), UDim2.new(0,126,0,26),
+        Cut.clean and C(255,160,40) or C(35,35,55), nil, 9)
+    ccBtn.MouseButton1Click:Connect(function()
+        Cut.clean = not Cut.clean
+        ccBtn.Text = Cut.clean and "CLEAN CUTS: ON" or "CLEAN CUTS: OFF"
+        ccBtn.BackgroundColor3 = Cut.clean and C(255,160,40) or C(35,35,55)
+    end)
+    local ccNote = F.makeLabel(pg, "Notes with their own animation: ON cuts straight to the next one, OFF blends into it.",
+        UDim2.new(0,142,0,rY+152), UDim2.new(1,-150,0,26), C(120,120,140), Enum.TextXAlignment.Left, 9)
+    ccNote.TextWrapped = true
+
+    local flBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,rY+184), UDim2.new(0,126,0,26), C(35,35,55), nil, 9)
+    flBtn.MouseButton1Click:Connect(function() F.Body.setFlip(not F.Body.flip.on) end)
+    local flNote = F.makeLabel(pg, "Poses turned to one side face the other way. Its settings are on BINDS.",
+        UDim2.new(0,142,0,rY+184), UDim2.new(1,-150,0,26), C(120,120,140), Enum.TextXAlignment.Left, 9)
+    flNote.TextWrapped = true
+    F.Body.paintFlipCut = function()
+        if not flBtn.Parent then return end
+        flBtn.Text = F.Body.flip.on and "FLIP: ON" or "FLIP: OFF"
+        flBtn.BackgroundColor3 = F.Body.flip.on and C(255,160,40) or C(35,35,55)
+    end
+    F.Body.paintFlipCut()
+
     -- ── reverse ──
-    local rvY = rY + 158
+    local rvY = rY + 222
     F.makeLabel(pg, "PLAY IT BACK", UDim2.new(0,8,0,rvY), UDim2.new(0,200,0,18),
         C(160,160,160), Enum.TextXAlignment.Left, 10)
     local rvHelp = {
@@ -25265,6 +25708,79 @@ function F.buildLookSection(pg, y)
         b.BackgroundColor3 = D.look and C(60,190,120) or C(35,35,55)
     end
     D.paintLook()
+end
+
+-- FLIP, on the BINDS tab. Returns where the next section starts
+function F.buildFlipSection(pg, y)
+    local C = Color3.fromRGB
+    local D, X = F.Body, F.Body.flip
+    local ON, OFF, PINK = C(60,190,120), C(35,35,55), C(255,90,190)
+    F.makeDivider(pg, y, PINK)
+    local t = F.makeLabel(pg, "FLIP", UDim2.new(0,8,0,y+6), UDim2.new(1,-16,0,20), PINK, Enum.TextXAlignment.Left, 12)
+    t.Font = Enum.Font.GothamBold
+    local l = F.makeLabel(pg, "For poses that are turned to one side. On the other side of your opponent they'd face away, so this turns you until they look mirrored. Everyone sees it. Your mic stays in the same hand.",
+        UDim2.new(0,8,0,y+26), UDim2.new(1,-16,0,40), C(130,130,150), Enum.TextXAlignment.Left, 9)
+    l.TextWrapped = true
+
+    local b = F.makeBtn(pg, "", UDim2.new(0,8,0,y+70), UDim2.new(0,250,0,30), OFF, nil, 11)
+    b.MouseButton1Click:Connect(function() D.setFlip(not X.on) end)
+    F.makeLabel(pg, "KEY", UDim2.new(0,266,0,y+70), UDim2.new(0,30,0,30), C(160,160,160), Enum.TextXAlignment.Left, 10)
+    F.bodyKeyBtn(pg, X, "key", UDim2.new(0,298,0,y+70), UDim2.new(0,98,0,30))
+
+    -- what it flips
+    local parts = {}
+    for i, k in ipairs({ "binds", "cutter", "idle" }) do
+        local name = "FLIP " .. k:upper()
+        local p = F.makeBtn(pg, "", UDim2.new(0,8+(i-1)*131,0,y+106), UDim2.new(0,126,0,26), OFF, nil, 9)
+        p.MouseButton1Click:Connect(function() X[k] = not X[k]; X.turnT = -10; D.say() end)
+        parts[k] = { p, name }
+    end
+    local swap = F.makeBtn(pg, "", UDim2.new(0,8,0,y+138), UDim2.new(0,190,0,26), OFF, nil, 9)
+    swap.MouseButton1Click:Connect(function()
+        X.swap = (X.swap == "AUTO" and "ON") or (X.swap == "ON" and "OFF") or "AUTO"
+        X.turnT = -10
+        D.say()
+    end)
+    local auto = F.makeBtn(pg, "", UDim2.new(0,206,0,y+138), UDim2.new(0,190,0,26), OFF, nil, 9)
+    auto.MouseButton1Click:Connect(function()
+        X.auto = not X.auto
+        if X.auto then X.seen, X.acc, X.turn = {}, {}, nil end         -- on again: it measures them again
+        D.say()
+    end)
+
+    F.makeLabel(pg, "TURN", UDim2.new(0,8,0,y+170), UDim2.new(0,60,0,18), C(160,160,160), Enum.TextXAlignment.Left, 10)
+    local v = F.makeLabel(pg, "", UDim2.new(0,68,0,y+170), UDim2.new(0,328,0,18), C(255,80,180), Enum.TextXAlignment.Right, 10)
+    F.regText(v)
+    local ready = false
+    F.makeSlider(pg, UDim2.new(0,8,0,y+190), UDim2.new(1,-16,0,12), -180, 180, X.deg, function(n)
+        if not ready then return end
+        X.deg, X.auto = math.floor(n + 0.5), false                     -- you say how far
+        D.say()
+    end, { limit = { -180, 180 } })
+    ready = true
+
+    D.paintFlip = function()
+        if not b.Parent then return end
+        b.Text = X.on and "FLIP: ON" or "FLIP: OFF"
+        b.BackgroundColor3 = X.on and ON or OFF
+        for k, p in pairs(parts) do
+            p[1].Text = p[2] .. (X[k] and ": ON" or ": OFF")
+            p[1].BackgroundColor3 = X[k] and ON or OFF
+        end
+        swap.Text = "SWAP LEFT / RIGHT: " .. X.swap
+        swap.BackgroundColor3 = X.swap ~= "OFF" and ON or OFF
+        auto.Text = X.auto and "TURN: AUTO" or "TURN: YOU SET IT"
+        auto.BackgroundColor3 = X.auto and ON or OFF
+        if not X.auto then v.Text = string.format("%d degrees", X.deg)
+        elseif not X.on then v.Text = "measures your poses while you play"
+        elseif not X.shown then v.Text = "play your notes, it measures them"
+        else
+            v.Text = (X.deg_ == 0 and "your poses face straight ahead" or string.format("turns you %d degrees", math.abs(X.deg_)))
+                .. (X.swapped and ", LEFT and RIGHT swapped" or "")
+        end
+    end
+    D.paintFlip()
+    return y + 214
 end
 
 -- an ID you typed: does it load? A number that's off by one is easily typed
