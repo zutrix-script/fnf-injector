@@ -23,6 +23,14 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.38.1
+      * FIXED: a CUTTER set with its own animation for every note looked slow.
+        Going from one note to the next, the old pose was faded out over
+        0.05 s, so every note started as a mix of two poses, and when you
+        play fast most never got to their own. Now every note cuts straight
+        to its first frame, for you and for everyone watching, the same as
+        sets that cut all their notes out of one animation.
+
     v7.38.0
       * NEW: LOOK AT OPPONENT (BINDS, key H). Your body stays turned to your
         opponent, walking or standing, so a rap battle stays face to face.
@@ -865,7 +873,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.38.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.38.1"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -16091,13 +16099,16 @@ function F.cutterPlaySlice(dir, slice, id)
     local gap = now - Cut.lastPress
     Cut.lastPress = now
 
-    -- moving to a slice from a DIFFERENT animation: retire the old track fast
-    if cutterTrack and cutterTrack ~= tr and cutterTrack.IsPlaying then
-        if frames then                               -- frames cut straight over, no blend
-            if Hold.track == cutterTrack then Hold.detach() end
-            pcall(function() cutterTrack:Stop(0) end)
-        elseif Hold.track == cutterTrack then Hold.clear(false)
-        else pcall(function() cutterTrack:Stop(0.05) end) end
+    -- moving to a slice from a DIFFERENT animation: cut straight over. Fading
+    -- the old one out shows a mix of the two just when the new one hits, and
+    -- tapping fast it never gets out of the mix. The old one goes once the new
+    -- one is on (below), so you're never seen without a pose in between.
+    local old = cutterTrack
+    if old and (old == tr or not (old.IsPlaying or old.WeightCurrent > 0.01)) then old = nil end
+    if old and Hold.track == old then Hold.detach() end
+    if old and tr.Length <= 0 then                   -- nothing to cut to yet
+        pcall(function() old:Stop(frames and 0 or 0.05) end)
+        old = nil
     end
     -- same track: hand the held pose straight over, no gap back to idle
     if Hold.track then
@@ -16118,6 +16129,7 @@ function F.cutterPlaySlice(dir, slice, id)
     if tr.Length > 0 then
         Cut.emptyAt[id] = nil
         if frames then F.cutterFrames(ready, gen, limit) else F.cutterRun(tr, slice, gen, reach) end
+        if old then pcall(function() old:Stop(0) end) end
         return
     end
 
