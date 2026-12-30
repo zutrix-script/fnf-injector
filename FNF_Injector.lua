@@ -23,14 +23,6 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
-    v7.40.0
-      * NEW: LIVE POSES (BINDS, key Delete). A pose used to freeze solid the
-        moment it landed. With this on it keeps moving until your next note:
-        it rocks to the beat, and some of what plays under it shows through.
-        Under it is your own idle, one of Roblox's dances, or any animation
-        you pick. The hit itself is the same, and so is playing fast. Works
-        with BINDS and the CUTTER.
-
     v7.39.0
       * NEW: FLIP (BINDS, key Insert). For poses that are turned to one side:
         when you stand on the other side of your opponent they'd face away.
@@ -893,7 +885,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.40.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.39.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1330,23 +1322,6 @@ F.Body = {
     atkT = -10, dodgeT = -10, autoT = -10, way = 1, lastAnim = nil, base = nil, act = nil,
     camAt = nil, camBase = nil, camHum = nil, bound = false, conn = nil, pulls = {}, pullSaid = false,
     binding = false, boundT = -10, refreshUI = nil, refreshAnim = nil,
-}
-
--- ============================================================
---  LIVE POSES STATE (see LIVE POSES)
--- ============================================================
-F.Live = {
-    on    = false,
-    key   = "Delete",
-    rock  = 0.35,          -- how much of the way back to its start a pose rocks
-    show  = 0.25,          -- how much of what's under it shows through
-    under = "IDLE",        -- what plays under it: IDLE, DANCE 1, DANCE 2, DANCE 3 or OWN
-    ownId = "",            -- OWN: this animation
-
-    -- live. t = the pose that's up, from a to b; low = the track under it
-    t = nil, a = 0, b = 0, span = 0, gen = nil, eased = false, speed = 0,
-    low = nil, lowId = nil, lowFor = nil, lowUp = false, lowT = -10,
-    conn = nil, paint = nil, paintCut = nil,
 }
 
 -- ============================================================
@@ -3233,7 +3208,6 @@ function Keys.rows()
     add(F.Body.blockKey, "Block (hold)")
     add(F.Body.lookKey, "Look at opponent")
     add(F.Body.flip.key, "Flip poses")
-    add(F.Live.key, "Live poses")
     add(Notes.key, "Hold streaks")
     add(Result.winKey, "Win")
     add(Result.loseKey, "Lose")
@@ -3687,7 +3661,6 @@ function Save.collect()
                  dodgeKey = Pose.dodgeKey, dodgeId = Pose.dodgeId, dodgeSpeed = Pose.dodgeSpeed },
         body = F.Body.save(),
         flip = F.Body.flipSave(),
-        live = F.Live.save(),
 
         hold = { enabled = Hold.enabled, duration = Hold.duration, shortAt = Hold.shortAt,
                  holdAll = Hold.holdAll, cutter = Hold.cutter, fadeOut = Hold.fadeOut,
@@ -3931,7 +3904,6 @@ function Save.apply(d, silentUi)
     sec("pose",    function() copyInto(Pose, d.pose, { cache = true, owner = true }) end)
     sec("body",    function() F.Body.load(d.body, d.dash) end)      -- dash: a save from before v7.36.0
     sec("flip",    function() F.Body.flipLoad(d.flip) end)
-    sec("live",    function() F.Live.load(d.live) end)
     sec("notes",   function() copyInto(Notes, d.notes, { held = true }) end)
     sec("video",   function() copyInto(Vid, d.video) end)
     sec("result",  function() copyInto(Result, d.result) end)
@@ -15312,7 +15284,6 @@ function F.playAnim(key, assetId, speedMult, holdLoop)
 
     local track = F.getTrack(assetId, wantLooped)
     if not track then return end
-    F.Live.press()
     animTracks[key] = track
     F.Body.flipPose("binds", assetId)
 
@@ -15339,7 +15310,6 @@ function F.playAnim(key, assetId, speedMult, holdLoop)
             if F.animGen[key] == gen and track and track.IsPlaying then
                 track:AdjustSpeed(0)
                 track.TimePosition = math.max(0, track.Length - 0.01)
-                F.Live.landed(track, 0)
             end
         end)
     end
@@ -16096,9 +16066,6 @@ function F.cutterLanded(track, gen)
         end)
         return
     end
-    if Cut.upGen ~= gen or (Cut.reverse ~= "RELEASE" and Hold.enabled and Hold.cutter) then
-        F.Live.landed(track, Cut.fr.list and track.TimePosition or Cut.sliceStart, gen)
-    end
     if Cut.upGen ~= gen then return end            -- key still down: stay on the pose
     if Cut.reverse == "RELEASE" then
         F.cutterReverse(track, gen)                -- let go on the way there: go back now
@@ -16182,7 +16149,6 @@ function F.cutterPlaySlice(dir, slice, id)
     if ready and ready[1] then id = ready[1].id end      -- it starts on this one
     local tr = F.cutterTrackFor(id, true)
     if not tr then return end
-    F.Live.press()
     if type(tr) == "table" and Cut.built.plays == false and not Cut.built.told then
         Cut.built.told = true
         F.notify("This game can't load your uploaded " .. Cut.built.name .. ", so only you see it", "info")
@@ -16283,213 +16249,6 @@ function F.cutterStopSlice(dir)
         end
         if not landed then return end               -- quick tap: it lands, shows, then stops
         cutterTrack:Stop(BLEND_OUT)
-    end
-end
-
--- ============================================================
---  LIVE POSES
---  A pose freezes on its last frame until you let go or play the next note.
---  With this on it stays alive there: it rocks back a little and lands again
---  on the beat, and it lets some of what plays under it through. What's
---  under it is your idle, or a dance that only runs while a pose is up. The
---  way to the pose isn't touched: the hit is the hit, and a note you play
---  before the last one landed looks the same as without it.
---  It's all done with the track's speed and weight, which others see too.
---  Neither goes to 0 while it's moving: that can end the pose on their screens.
--- ============================================================
-do
-    local L = F.Live
-    L.UNDER = { "IDLE", "DANCE 1", "DANCE 2", "DANCE 3", "OWN" }
-    L.DANCE = {                    -- Roblox's own /e dance, dance2 and dance3: they play in every game
-        R6  = { "182435998", "182436842", "182436935" },
-        R15 = { "507771019", "507776043", "507777268" },
-    }
-    L.BACK = 0.65                  -- of each round it's going back, the rest it's coming in
-    L.STILL = 0.01                 -- "standing still"
-    L.MOST = 0.4                   -- seconds of animation it goes back at most: further is another pose
-
-    -- seconds a beat takes, and beats in one round: two when the song's too fast for one
-    function L.tempo()
-        local beat = 60 / math.clamp(tonumber(idleBPM) or 100, 40, 300)
-        return beat, beat >= 0.4 and 1 or 2
-    end
-
-    function L.setSpeed(v)
-        if math.abs(v) < L.STILL then v = v < 0 and -L.STILL or L.STILL end
-        if v == L.speed then return end
-        L.speed = v
-        L.t:AdjustSpeed(v)
-    end
-
-    -- a new note: the pose before it is whole again, so nothing of this carries on into it
-    function L.press()
-        local t = L.t
-        if not t then return end
-        L.t = nil
-        if t.IsPlaying and L.eased then t:AdjustWeight(1, 0) end
-    end
-
-    -- A pose is on its last frame. from = the frame it came from; gen = the
-    -- cutter's press, which ends when it plays its slice back
-    function L.landed(track, from, gen)
-        if not L.on or track.Length <= 0 then return end
-        L.t, L.gen, L.eased, L.speed, L.leg = track, gen, false, 0, nil
-        L.b = math.min(track.TimePosition, track.Length - 0.04)        -- never over the end: it would start again, or stop
-        L.span = math.min(math.max(L.b - from, 0) * L.rock, L.MOST)
-        L.pose(0)
-    end
-
-    -- FLIP measures a pose the first times you're in it: it has to stand still for that
-    function L.measuring()
-        local X = F.Body.flip
-        return X.on and X.auto and X.key_ ~= nil and not X.seen[X.key_]
-    end
-
-    function L.pose(dt)
-        local t = L.t
-        if not L.eased then
-            if L.measuring() then return end
-            L.eased = true
-            if L.show > 0 then t:AdjustWeight(math.max(1 - L.show, 0.05), 0.15) end
-        end
-        if L.span < 0.004 then return end
-
-        local pos = t.TimePosition
-        if pos > L.b + 0.06 or pos < L.b - L.span - 0.06 then          -- a lag spike carried it off
-            t.TimePosition = L.b
-            pos, L.leg = L.b, nil
-        end
-        -- one way, then the other. Each leg goes by where it really is, so it's always on the beat again
-        local beat, every = L.tempo()
-        local at = Funk.beat() / every
-        local u = at - math.floor(at)
-        local back = u < L.BACK
-        local leg = math.floor(at) * 2 + (back and 0 or 1)
-        local goal = back and L.b - L.span or L.b
-        if leg ~= L.leg then
-            L.leg = leg
-            local left = math.max(((back and L.BACK or 1) - u) * every * beat, 0.02)
-            local top = L.span / ((1 - L.BACK) * every * beat) * 1.3
-            L.setSpeed(math.clamp((goal - pos) / left, -top, top))
-        else
-            local soon = pos + L.speed * dt                            -- where it is next frame
-            if (L.speed < -L.STILL and soon <= L.b - L.span) or (L.speed > L.STILL and soon >= L.b) then
-                L.setSpeed(-L.speed * 0.001)                           -- there: wait for the beat
-            end
-        end
-    end
-
-    -- ---- what plays under it ----
-    function L.lowWant()
-        if L.under == "IDLE" or Fly.enabled or Fall.on or Ride.enabled then return nil end
-        if L.under == "OWN" then return L.ownId ~= "" and L.ownId or nil end
-        local hum = character and character:FindFirstChildOfClass("Humanoid")
-        local r15 = hum and hum.RigType == Enum.HumanoidRigType.R15
-        return L.DANCE[r15 and "R15" or "R6"][tonumber(L.under:match("%d")) or 1]
-    end
-
-    function L.lowDrop(fade)
-        local u = L.low
-        L.low, L.lowId, L.lowFor, L.lowUp = nil, nil, nil, false
-        if not u then return end
-        pcall(function() u:Stop(fade or 0) end)
-        task.delay((fade or 0) + 0.1, function() pcall(function() u:Destroy() end) end)
-    end
-
-    function L.lowStep()
-        local now, id = os.clock(), L.lowWant()
-        if L.low and (L.lowFor ~= animator or (id and id ~= L.lowId)) then L.lowDrop(0.1) end
-        if id and not L.low and L.t then
-            local ok, u = pcall(function()
-                local a = F.newAnim()
-                a.AnimationId = "rbxassetid://" .. id
-                local track = animator:LoadAnimation(a)
-                track.Priority = Enum.AnimationPriority.Movement       -- over your idle, under your poses
-                track.Looped = true
-                return track
-            end)
-            if ok and u then L.low, L.lowId, L.lowFor = u, id, animator end
-        end
-        local u = L.low
-        if not u or u.Length <= 0 then return end
-        if L.t and id then
-            L.lowT = now
-            -- a whole number of beats each time round, as near as it gets to its own speed
-            local beat = L.tempo()
-            local v = u.Length / (math.max(math.floor(u.Length / beat + 0.5), 1) * beat)
-            if not u.IsPlaying then u:Play(0.15, 1, v)
-            elseif not L.lowUp then u:AdjustWeight(1, 0.15) end
-            L.lowUp = true
-            if math.abs(u.Speed - v) > 0.005 then u:AdjustSpeed(v) end
-        elseif u.IsPlaying then
-            -- between notes it's out of sight but runs on, so it doesn't start over with every pose
-            if L.lowUp then L.lowUp = false; u:AdjustWeight(0.01, 0.2) end
-            if now - L.lowT > 4 then u:Stop(0.1) end
-        end
-    end
-
-    function L.step(dt)
-        if not animator then return end
-        local t = L.t
-        if t and not t.IsPlaying then
-            L.t = nil
-        elseif t and L.gen and L.gen ~= Cut.sliceGen then              -- PLAY IT BACK has it now
-            L.t = nil
-            if L.eased then t:AdjustWeight(1, 0.1) end
-        end
-        if L.t then L.pose(dt) end
-        L.lowStep()
-    end
-
-    function L.say()
-        if L.paint then pcall(L.paint) end
-        if L.paintCut then pcall(L.paintCut) end
-    end
-
-    function L.setOn(on, quiet)
-        if on == L.on then return end
-        L.on = on
-        if on then
-            L.conn = F.own(RunService.Heartbeat:Connect(function(dt)
-                local ok, err = pcall(L.step, dt)
-                if not ok then
-                    F.log("live poses: " .. tostring(err))
-                    pcall(L.setOn, false, true)
-                end
-            end))
-        else
-            if L.conn then L.conn:Disconnect(); L.conn = nil end
-            local t = L.t
-            L.t = nil
-            if t and t.IsPlaying then                                  -- frozen on the pose, like without it
-                pcall(function()
-                    if L.eased then t:AdjustWeight(1, 0.1) end
-                    t:AdjustSpeed(0)
-                    t.TimePosition = L.b
-                end)
-            end
-            L.lowDrop(0.2)
-        end
-        L.say()
-        if not quiet then
-            F.notify(on and "Live poses on: a pose moves to the beat until your next note" or "Live poses off", on and "success" or "info")
-        end
-    end
-
-    function L.save()
-        return { on = L.on, key = L.key, rock = L.rock, show = L.show, under = L.under, ownId = L.ownId }
-    end
-
-    function L.load(d)
-        if type(d) ~= "table" then return end
-        if type(d.key) == "string" and d.key:match("^%w+$") then L.key = d.key end
-        local rock, show = tonumber(d.rock), tonumber(d.show)
-        if rock and rock == rock then L.rock = math.clamp(rock, 0, 1) end
-        if show and show == show then L.show = math.clamp(show, 0, 0.8) end
-        if table.find(L.UNDER, d.under) then L.under = d.under end
-        if type(d.ownId) == "string" then L.ownId = (d.ownId:gsub("%D", "")) end
-        L.setOn(d.on == true, true)
-        L.say()
     end
 end
 
@@ -17362,7 +17121,6 @@ function D.onKey(kn)
     if kn == D.blockKey then D.block(true) end
     if kn == D.lookKey then D.setLook(not D.look) end
     if kn == D.flip.key then D.setFlip(not D.flip.on) end
-    if kn == F.Live.key then F.Live.setOn(not F.Live.on) end
     if kn == D.bounceKey then D.setBounce(not D.bounce) end
     if kn == D.orbitKey then D.orbit() end
 end
@@ -22472,7 +22230,7 @@ function F.buildTab_Binds(pages)
     end)
 
     -- ── LOOK AT OPPONENT, then ATTACK / DODGE / BLOCK: moves on a key, with your own animation ──
-    local dgY = F.buildLiveSection(pg1, prY + 124)
+    local dgY = prY + 124
     local B = F.Body
     F.buildLookSection(pg1, dgY)
     dgY = F.buildFlipSection(pg1, dgY + 98)
@@ -24012,19 +23770,8 @@ function F.buildTab_Cutter(pages)
     end
     F.Body.paintFlipCut()
 
-    local lvBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,rY+216), UDim2.new(0,126,0,26), C(35,35,55), nil, 9)
-    lvBtn.MouseButton1Click:Connect(function() F.Live.setOn(not F.Live.on) end)
-    F.makeLabel(pg, "Your poses keep moving to the beat once they land. Its settings are on BINDS.",
-        UDim2.new(0,142,0,rY+216), UDim2.new(1,-150,0,26), C(120,120,140), Enum.TextXAlignment.Left, 9).TextWrapped = true
-    F.Live.paintCut = function()
-        if not lvBtn.Parent then return end
-        lvBtn.Text = F.Live.on and "LIVE POSES: ON" or "LIVE POSES: OFF"
-        lvBtn.BackgroundColor3 = F.Live.on and C(255,160,40) or C(35,35,55)
-    end
-    F.Live.paintCut()
-
     -- ── reverse ──
-    local rvY = rY + 254
+    local rvY = rY + 222
     F.makeLabel(pg, "PLAY IT BACK", UDim2.new(0,8,0,rvY), UDim2.new(0,200,0,18),
         C(160,160,160), Enum.TextXAlignment.Left, 10)
     local rvHelp = {
@@ -25939,69 +25686,6 @@ function Idle.tapBtn(pg, y)
             if gen == Idle.tapGen and tapBtn.Parent then tapBtn.Text = TAP_TEXT end
         end)
     end)
-end
-
--- LIVE POSES, on the BINDS tab. Returns where the next section starts
-function F.buildLiveSection(pg, y)
-    local C = Color3.fromRGB
-    local L = F.Live
-    local ON, OFF, LIME, GREY = C(60,190,120), C(35,35,55), C(150,235,90), C(160,160,160)
-    F.makeDivider(pg, y, LIME)
-    local title = F.makeLabel(pg, "LIVE POSES", UDim2.new(0,8,0,y+6), UDim2.new(1,-16,0,20), LIME, Enum.TextXAlignment.Left, 12)
-    title.Font = Enum.Font.GothamBold
-    F.makeLabel(pg, "Your poses don't freeze once they land. They rock to the beat and let some of what plays under them through, until your next note. The hit stays the same. It goes by the BPM of your idle, further down.",
-        UDim2.new(0,8,0,y+26), UDim2.new(1,-16,0,40), C(130,130,150), Enum.TextXAlignment.Left, 9).TextWrapped = true
-
-    local b = F.makeBtn(pg, "", UDim2.new(0,8,0,y+70), UDim2.new(0,250,0,30), OFF, nil, 11)
-    b.MouseButton1Click:Connect(function() L.setOn(not L.on) end)
-    F.makeLabel(pg, "KEY", UDim2.new(0,266,0,y+70), UDim2.new(0,30,0,30), GREY, Enum.TextXAlignment.Left, 10)
-    F.bodyKeyBtn(pg, L, "key", UDim2.new(0,298,0,y+70), UDim2.new(0,98,0,30))
-
-    local function slider(x, key, label, most)
-        F.makeLabel(pg, label, UDim2.new(0,x,0,y+106), UDim2.new(0,138,0,16), GREY, Enum.TextXAlignment.Left, 9)
-        local v = F.makeLabel(pg, "", UDim2.new(0,x+138,0,y+106), UDim2.new(0,52,0,16), C(255,80,180), Enum.TextXAlignment.Right, 9)
-        F.regText(v)
-        local function show() v.Text = string.format("%d%%", math.floor(L[key] * 100 + 0.5)) end
-        F.makeSlider(pg, UDim2.new(0,x,0,y+124), UDim2.new(0,190,0,12), 0, most, L[key], function(n)
-            L[key] = n
-            show()
-        end, { scale = 100, limit = true })
-        show()
-    end
-    slider(8, "rock", "HOW FAR THEY ROCK", 1)
-    slider(206, "show", "SHOWS THROUGH", 0.8)
-
-    F.makeLabel(pg, "UNDER YOUR POSES", UDim2.new(0,8,0,y+144), UDim2.new(1,-16,0,16), GREY, Enum.TextXAlignment.Left, 9)
-    local kinds = {}
-    for i, k in ipairs(L.UNDER) do
-        local name = (k == "IDLE" and "YOUR IDLE") or (k == "OWN" and "OWN ID") or k
-        local p = F.makeBtn(pg, name, UDim2.new(0, 8 + (i-1) * 78, 0, y+162), UDim2.new(0,74,0,26), OFF, nil, 9)
-        p.MouseButton1Click:Connect(function()
-            L.under = k
-            L.say()
-            if k == "OWN" and L.ownId == "" then F.notify("Paste the animation's ID in the box under it", "info") end
-        end)
-        kinds[k] = p
-    end
-    local box = F.makeBox(pg, UDim2.new(0,8,0,y+194), UDim2.new(1,-16,0,26), "OWN ID: any animation that plays in this game", L.ownId)
-    box.FocusLost:Connect(function()
-        L.ownId = (box.Text:gsub("%D", ""))
-        box.Text = L.ownId
-        if L.ownId ~= "" then
-            L.under = "OWN"
-            F.checkAnim(L.ownId, "LIVE POSES")
-        elseif L.under == "OWN" then L.under = "IDLE" end
-        L.say()
-    end)
-
-    L.paint = function()
-        if not b.Parent then return end
-        b.Text = L.on and "LIVE POSES: ON" or "LIVE POSES: OFF"
-        b.BackgroundColor3 = L.on and ON or OFF
-        for k, p in pairs(kinds) do p.BackgroundColor3 = (L.under == k) and ON or OFF end
-    end
-    L.paint()
-    return y + 230
 end
 
 -- LOOK AT OPPONENT, on the BINDS tab
@@ -29262,7 +28946,6 @@ function F.teardown()
 
     pcall(function() if Cutscene.active then Cutscene.exit() end end)
     pcall(function() F.Body.quit(); F.Body.putAway() end)
-    pcall(function() F.Live.setOn(false, true) end)
     pcall(function() if F.Scene.on then F.Scene.stop() else F.Scene.release() end end)
     pcall(function() if Ride.enabled then Ride.unlock() end end)
     pcall(function() if Fly.enabled then Fly.stop() end end)
