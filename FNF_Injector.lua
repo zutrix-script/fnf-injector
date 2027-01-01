@@ -13,6 +13,7 @@
     ║  + NEW: Ride lock v4: others see you stuck on it      ║
     ║  + NEW: COPY tab: copy a player's moves               ║
     ║  + NEW: MOVEMENT tab: your notes cut like a sword     ║
+    ║  + NEW: CHASE tab: one runs, the other one's after it ║
     ║  + NEW: Funkin' look: arcade font, halftone, colours  ║
     ╚══════════════════════════════════════════════════════╝
 
@@ -22,6 +23,17 @@
     from under its arrow, and holding builds health, faster the
     longer you hold.
     Sprites are local files made by the scripts in tools/.
+
+    v7.41.0
+      * NEW: CHASE tab (key Delete). You two run, like in a chase song. Pick
+        what you are: the CHASER or the RUNNER. A chaser's notes bring them
+        closer, a runner's notes get them further away, from 10 to 30 studs.
+        You turn in a smooth bend instead of at once. There's a speed slider
+        and a stabilizer that keeps the gap right when someone lags. Your real
+        body runs, so everyone sees it.
+        LEGS: part of your run shows through your poses, so your legs keep
+        going while you sing. Or give it the ID of a run that only moves the
+        legs, and your poses stay whole.
 
     v7.39.0
       * NEW: FLIP (BINDS, key Insert). For poses that are turned to one side:
@@ -885,7 +897,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.39.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.41.0"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -1322,6 +1334,32 @@ F.Body = {
     atkT = -10, dodgeT = -10, autoT = -10, way = 1, lastAnim = nil, base = nil, act = nil,
     camAt = nil, camBase = nil, camHum = nil, bound = false, conn = nil, pulls = {}, pullSaid = false,
     binding = false, boundT = -10, refreshUI = nil, refreshAnim = nil,
+}
+
+-- ============================================================
+--  CHASE STATE (see CHASE)
+-- ============================================================
+F.Chase = {
+    on    = false,
+    key   = "Delete",
+    kind  = "CHASER",      -- or RUNNER
+    who   = "OPPONENT",    -- the one you set on CAM (nobody set: whoever's closest), or CLOSEST
+
+    near  = 10,            -- studs between the two of you: the closest a chaser's notes get them
+    far   = 30,            -- and the furthest a runner's notes do
+    step  = 2,             -- studs a note is worth
+
+    speed = 24,            -- studs/s you run
+    turn  = 160,           -- degrees a second you turn
+    stab  = true,          -- STABILIZER
+
+    legs   = 0.4,          -- how much of your run shows through your poses
+    legsId = "",           -- a run that only moves the legs: goes over your poses
+
+    -- live. R = having your body; want = the gap your notes made, gap = the one you run at now
+    R = nil, want = 20, gap = 20, dist = nil, noteT = -10, theirT = -10, bound = false,
+    pick = nil, pickT = -10, T = nil, trail = {}, trailOf = nil, char = nil, conn = nil,
+    lagT = -10, lag = 0, auto = nil, full = {}, sayT = -10, refreshUI = nil,
 }
 
 -- ============================================================
@@ -3208,6 +3246,7 @@ function Keys.rows()
     add(F.Body.blockKey, "Block (hold)")
     add(F.Body.lookKey, "Look at opponent")
     add(F.Body.flip.key, "Flip poses")
+    add(F.Chase.key, "Chase")
     add(Notes.key, "Hold streaks")
     add(Result.winKey, "Win")
     add(Result.loseKey, "Lose")
@@ -3661,6 +3700,7 @@ function Save.collect()
                  dodgeKey = Pose.dodgeKey, dodgeId = Pose.dodgeId, dodgeSpeed = Pose.dodgeSpeed },
         body = F.Body.save(),
         flip = F.Body.flipSave(),
+        chase = F.Chase.save(),
 
         hold = { enabled = Hold.enabled, duration = Hold.duration, shortAt = Hold.shortAt,
                  holdAll = Hold.holdAll, cutter = Hold.cutter, fadeOut = Hold.fadeOut,
@@ -3904,6 +3944,7 @@ function Save.apply(d, silentUi)
     sec("pose",    function() copyInto(Pose, d.pose, { cache = true, owner = true }) end)
     sec("body",    function() F.Body.load(d.body, d.dash) end)      -- dash: a save from before v7.36.0
     sec("flip",    function() F.Body.flipLoad(d.flip) end)
+    sec("chase",   function() F.Chase.load(d.chase) end)
     sec("notes",   function() copyInto(Notes, d.notes, { held = true }) end)
     sec("video",   function() copyInto(Vid, d.video) end)
     sec("result",  function() copyInto(Result, d.result) end)
@@ -5288,6 +5329,7 @@ end
 function Ride.lock()
     if F.Scene.on then F.Scene.stop("ride lock took over") end
     F.Body.quit("ride lock took over")
+    F.Chase.stop("ride lock took over")
     if Fly.enabled then Fly.stop("ride lock took over") end
     if Fall.on then Fall.stop("ride lock took over") end
     local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -6035,6 +6077,7 @@ function Fly.start()
     end
     if F.Scene.on then F.Scene.stop(floating and "floating instead" or "flying instead") end
     F.Body.quit(floating and "floating instead" or "flying instead")
+    F.Chase.stop(floating and "floating instead" or "flying instead")
     if Ride.enabled then Ride.unlock(floating and "floating instead" or "flying instead") end
     if Fall.on then Fall.stop(floating and "floating instead" or "flying instead") end
 
@@ -8962,6 +9005,7 @@ function Fall.start()
     end
     if F.Scene.on then F.Scene.stop("falling instead") end
     F.Body.quit("falling instead")
+    F.Chase.stop("falling instead")
     if Fly.enabled then Fly.stop("falling instead") end
     if Ride.enabled then Ride.unlock("falling instead") end
     if root.Anchored then
@@ -10233,6 +10277,7 @@ function S.play(what)
     local hidUi = S.on and S.run.hidUi or false
     if S.on then S.stop(nil, true) end
     F.Body.quit("on stage instead")
+    F.Chase.stop("on stage instead")
     if Fly.enabled then Fly.stop("on stage instead") end
     if Fall.on then Fall.stop("on stage instead") end
     if Ride.enabled then Ride.unlock("on stage instead") end
@@ -11192,7 +11237,7 @@ local TOUR = {
     {
         tab = "💨 FALL", title = "4  ·  EVERYTHING ELSE",
         body = "FLY, FLOAT and FALL take your singing into the air: fly around, hang there swaying, "
-            .. "or fall through the sky with the wind rushing past. INTRO walks you on stage before a song, and MOVEMENT makes every note a cut across your opponent. "
+            .. "or fall through the sky with the wind rushing past. INTRO walks you on stage before a song, MOVEMENT makes every note a cut across your opponent, and CHASE has you two run after each other. "
             .. "Press ` any time for a list of every keybind.",
     },
     {
@@ -11986,6 +12031,7 @@ function Result.lose()
     -- anything of ours that pins your body has to let go first
     if F.Scene.on then F.Scene.stop("lost the battle") end
     F.Body.quit("lost the battle")
+    F.Chase.stop("lost the battle")
     if Ride.enabled then Ride.unlock("lost the battle") end
     if Fly.enabled then Fly.stop("lost the battle") end
     if Fall.on then Fall.stop("lost the battle") end
@@ -12099,6 +12145,7 @@ function F.notePress(row, copied)
         F.Double.press(row.dir)
     end
     if not npcOnly then F.Body.note(row.dir) end       -- BODY MOVEMENT: one cut across them
+    if not copied then F.Chase.note() end              -- CHASE: closer to them, or further away
     if spacing then spacing:Hit(character) end
     if Fly.enabled then
         if Air.on then
@@ -13262,6 +13309,7 @@ function F.applyLegsLock(locked)
     if not character then return end
     local hum = character:FindFirstChildOfClass("Humanoid")
     if not hum then return end
+    if F.Chase.on then F.Chase.stop("your legs are locked") end       -- puts your real walk speed back first
     if locked then
         -- only remember real values: locking twice (loading a save while
         -- already locked) used to save the zeros and leave you frozen
@@ -16933,7 +16981,7 @@ function D.side()
 end
 
 -- ---------- having your body ----------
-function D.busy() return D.on or D.R ~= nil end
+function D.busy() return D.on or D.R ~= nil or F.Chase.on end
 
 -- why your body can't be moved right now, or nil
 function D.blocked()
@@ -16941,7 +16989,7 @@ function D.blocked()
     if not root or not hum or hum.Health <= 0 then return "no character" end
     if D.R then return nil, root, hum end
     if D.flying() and not root.Anchored and Fly.lv and Fly.lv.Parent then return nil, root, hum end      -- in the air: FLY lends it
-    if Fly.enabled or Fall.on or S.on or Ride.enabled then return "something else is moving you" end
+    if Fly.enabled or Fall.on or S.on or Ride.enabled or F.Chase.on then return "something else is moving you" end
     -- sitting, ragdolled, thrown by a loss, or stuck to something
     if hum.Sit or hum.PlatformStand or root.Anchored then return "you're held" end
     if root.AssemblyRootPart and root.AssemblyRootPart ~= root then return "you're held" end
@@ -17154,7 +17202,7 @@ function D.lookOff()
     local L = D.lk
     D.lk = nil
     if not L or not L.hum.Parent then return end
-    if D.R or Fly.enabled or Fall.on or S.on or Ride.enabled then return end      -- that has your body now, and puts it back
+    if D.R or Fly.enabled or Fall.on or S.on or Ride.enabled or F.Chase.on then return end      -- that has your body now, and puts it back
     pcall(function() L.hum.AutoRotate = L.auto end)
 end
 
@@ -17177,7 +17225,7 @@ function D.lookStep(dt)
     local turned = X.off ~= 0 or X.put ~= 0
     if not (D.look or D.lk or turned) then return end
     local root, hum = S.body()
-    if not root or not hum or hum.Health <= 0 or D.R or Fly.enabled or Fall.on or S.on or Ride.enabled or hum.Sit
+    if not root or not hum or hum.Health <= 0 or D.R or Fly.enabled or Fall.on or S.on or Ride.enabled or F.Chase.on or hum.Sit
         or hum.PlatformStand or root.Anchored or (root.AssemblyRootPart and root.AssemblyRootPart ~= root) then return D.lookOff() end
     local r = D.look and D.foe() or nil
     local v = r and D.flat(r.Position - root.Position) or nil
@@ -18577,6 +18625,600 @@ end
 end
 
 -- ============================================================
+--  CHASE
+--  Two of you run: one is the CHASER, the other the RUNNER. Every
+--  note is worth a few studs: a chaser's bring them closer, a
+--  runner's get them further away, and it stays between CLOSEST and
+--  FURTHEST. Both of you count both players' notes, so your two
+--  copies of the script agree on the gap without talking to each other.
+--  You run on your own legs (the Humanoid walks you), so stairs, slopes
+--  and walls work as always, and everyone sees it.
+--  A chaser heads for the runner, or along the way they went when there's
+--  a wall in between. A runner goes straight on, bends away from walls and
+--  drops, and you steer with W A S D.
+-- ============================================================
+do
+local K, D, S = F.Chase, F.Body, F.Scene
+local UP, ZERO = Vector3.new(0, 1, 0), Vector3.new(0, 0, 0)
+
+K.REACH  = 200                             -- studs: further away than this nobody is "the closest"
+K.CAP    = Air.FAST and Air.MAX or 40      -- the fastest you're ever moved
+K.CRUMB  = 3                               -- studs between the spots of their trail
+K.LIMIT  = { near = { 4, 60 }, far = { 8, 120 }, step = { 0.5, 10 }, speed = { 8, Air.FAST and 200 or 40 }, turn = { 45, 720 }, legs = { 0, 0.8 } }
+K.SAVED  = { "key", "kind", "who", "near", "far", "step", "speed", "turn", "stab", "legs", "legsId" }
+
+function K.save()
+    local t = {}
+    for _, k in ipairs(K.SAVED) do t[k] = K[k] end
+    return t
+end
+
+function K.load(t)
+    if type(t) ~= "table" then return end
+    for _, k in ipairs(K.SAVED) do
+        local v, lim = t[k], K.LIMIT[k]
+        if type(v) == type(K[k]) and v == v then
+            if lim then v = math.clamp(v, lim[1], lim[2]) end
+            K[k] = v
+        end
+    end
+    if K.kind ~= "RUNNER" then K.kind = "CHASER" end
+    if K.who ~= "CLOSEST" then K.who = "OPPONENT" end
+    K.legsId = (K.legsId:gsub("%D", ""))
+    K.say()
+end
+
+function K.say()
+    if K.refreshUI then pcall(K.refreshUI) end
+end
+
+-- the gap, kept between CLOSEST and FURTHEST (they can cross on the sliders)
+function K.fit(d) return math.clamp(d, K.near, math.max(K.far, K.near)) end
+
+-- ---------- who ----------
+function K.foe()
+    if K.who ~= "CLOSEST" then
+        local r, c = S.foe()
+        if r then return r, c end
+    end
+    local me = S.body()
+    if not me then return nil end
+    local function rootOf(plr)
+        local c = plr and plr.Parent and plr.Character
+        local h = c and c:FindFirstChildOfClass("Humanoid")
+        return h and h.Health > 0 and c:FindFirstChild("HumanoidRootPart") or nil
+    end
+    local now, had = os.clock(), rootOf(K.pick)
+    if had and now - K.pickT < 1 then return had, K.pick.Character end
+    K.pickT = now
+    local best, bestD, bestR = nil, K.REACH, nil
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local r = plr ~= LocalPlayer and rootOf(plr)
+        if r then
+            local d = (r.Position - me.Position).Magnitude
+            if plr == K.pick then d = d - 8 end                       -- it doesn't swap between two people next to each other
+            if d < bestD then best, bestD, bestR = plr, d, r end
+        end
+    end
+    K.pick = best
+    return bestR, best and best.Character
+end
+
+-- ---------- the notes ----------
+-- by: +1 is further apart
+function K.move(by)
+    K.want = K.fit(K.want + by * K.step)
+end
+
+function K.note()
+    local now = os.clock()
+    if not K.R or now - K.noteT < 0.03 then return end               -- two arrows at once: one step
+    K.R.tap, K.noteT = now - K.noteT, now
+    K.move(K.kind == "RUNNER" and 1 or -1)
+end
+
+function K.theirNote()
+    local now = os.clock()
+    if not K.R or now - K.theirT < 0.03 then return end
+    K.theirT = now
+    K.move(K.kind == "RUNNER" and -1 or 1)
+end
+
+-- hears the poses of the one you're running with
+function K.watch(char)
+    if K.char == char then return end
+    K.char = char
+    if K.conn then K.conn:Disconnect(); K.conn = nil end
+    local plr = char and Players:GetPlayerFromCharacter(char)
+    if not plr then return end                                       -- the NPC poses along with you: those are your notes
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local anr = hum and hum:FindFirstChildOfClass("Animator")
+    if not anr then K.char = nil; return end                         -- not there yet: again next frame
+    K.conn = F.own(anr.AnimationPlayed:Connect(function(track)
+        pcall(function()
+            if Copy.isPose(plr, track, Copy.idOf(track) or "") then K.theirNote() end
+        end)
+    end))
+end
+
+-- ---------- where they are ----------
+-- What you see of them is late: by your ping and by how late Roblox draws
+-- other people. Everyone else sees you that much later too, so at 30 studs/s
+-- the gap they see would be off by several studs. The STABILIZER runs you with
+-- where they really are by now, and smooths out the jerks of a bad connection.
+function K.track(dt, root)
+    local p, T = D.flat(root.Position), K.T
+    if not T or T.root ~= root or (p - T.p).Magnitude > 25 then
+        T = { root = root, p = p, v = ZERO }
+        K.T = T
+    end
+    local k = math.exp(-dt * (K.stab and 9 or 25))
+    local at = T.p + T.v * dt
+    local off = p - at
+    T.p = at + off * (1 - k * k)
+    T.v = T.v + off * ((1 - k) * (1 - k) / dt)
+    if T.v.Magnitude > 400 then T.v = ZERO end
+    if not K.stab then return T.p, T.v end
+    local now = os.clock()
+    if now - K.lagT > 1 then
+        K.lagT = now
+        Ride.measurePing()
+        K.lag = math.min(Ride.trueLag(), 0.45)
+    end
+    return T.p + T.v * K.lag, T.v
+end
+
+-- nothing solid between two spots, a body wide
+function K.clear(a, b)
+    local way = b - a
+    local flat = D.flat(way)
+    if flat.Magnitude < 0.5 then return true end
+    local side = Vector3.new(-flat.Unit.Z, 0, flat.Unit.X) * 1.1
+    for _, o in ipairs({ side, side * -1 }) do
+        if Workspace:Raycast(a + o, way, S.rayParams()) then return false end
+    end
+    return true
+end
+
+-- A chaser's way to them: where to head now, and how far it is all the way.
+-- Their trail is where they went: behind a corner you follow that.
+function K.path(R, at, root)
+    local me, C = R.root.Position, K.trail
+    if K.trailOf ~= root then C = {}; K.trail, K.trailOf, R.via = C, root, nil end
+    local last = C[#C]
+    if not last or (root.Position - last.p).Magnitude >= K.CRUMB then
+        table.insert(C, { p = root.Position })
+        if #C > 80 then table.remove(C, 1) end
+    end
+    local now = os.clock()
+    if now - (R.seeT or -10) > 0.12 then
+        R.seeT, R.via = now, nil
+        if not K.clear(me, root.Position) then
+            for i = #C, 1, -1 do
+                if K.clear(me, C[i].p) then R.via = C[i]; break end
+            end
+        end
+    end
+    local here = D.flat(me)
+    if not R.via then return at, (at - here).Magnitude end
+    local far, seen, was = (D.flat(R.via.p) - here).Magnitude, false, nil
+    for _, c in ipairs(C) do
+        if seen then far = far + (D.flat(c.p) - D.flat(was.p)).Magnitude end
+        if c == R.via then seen = true end
+        was = c
+    end
+    if was then far = far + (at - D.flat(was.p)).Magnitude end
+    return D.flat(R.via.p), far
+end
+
+-- ---------- turning ----------
+-- In a bend, never at once: it gets going, turns at most TURNING degrees a
+-- second, and comes out of it softly. Returns how far it still has to turn.
+function K.turnTo(R, yaw, dt)
+    local off, top = D.wrap(yaw - R.yaw), math.rad(K.turn)
+    R.w = R.w + (math.clamp(off * 5, -top, top) - R.w) * (1 - math.exp(-dt * 14))
+    R.yaw = D.wrap(R.yaw + R.w * dt)
+    return D.wrap(yaw - R.yaw)
+end
+function K.dir(yaw) return Vector3.new(-math.sin(yaw), 0, -math.cos(yaw)) end
+function K.yawOf(v) return math.atan2(-v.X, -v.Z) end
+
+-- ---------- a runner's way ----------
+-- how far you can run from p that way: up to a wall (a slope isn't one) or a deep drop
+function K.free(R, p, yaw, len)
+    local dir = K.dir(yaw)
+    local eye, side = p - UP * (R.stand - 2.3), Vector3.new(-dir.Z, 0, dir.X) * 1.2
+    local best = len
+    for _, o in ipairs({ side, side * -1 }) do
+        local hit = Workspace:Raycast(eye + o, dir * len, S.rayParams())
+        if hit and hit.Normal.Y < 0.5 then best = math.min(best, D.flat(hit.Position - eye - o).Magnitude) end
+    end
+    for _, x in ipairs({ 4, len * 0.6, len }) do
+        if x > best then break end
+        if not S.floorY(p + dir * x, 3, 14) then best = math.max(x - 3, 0); break end
+    end
+    return best
+end
+
+-- the way you run bends away before you get to a wall
+function K.avoid(R, them)
+    local p, now = R.root.Position, os.clock()
+    local need = R.v * (1.3 / math.rad(K.turn) + 0.2) + 4            -- room a bend takes at this speed
+    R.ahead = K.free(R, p, R.slip and R.aim or R.yaw, need)
+    if K.free(R, p, R.aim, need) >= need then return end
+    local away = them and D.flat(them - p)
+    local close = away and away.Magnitude < 45 and away.Magnitude > 0.5 and K.yawOf(away) or nil
+    local best, bestC
+    for i = 1, 12 do
+        for _, side in ipairs({ 1, -1 }) do
+            local yaw = R.aim + math.rad(i * 15) * side
+            local room = K.free(R, p, yaw, need)
+            local cost = i * 15 + (need - room) / need * 400
+            if R.side and side ~= R.side and now - R.sideT < 1.5 then cost = cost + 45 end      -- not left, right, left
+            if close and math.abs(D.wrap(yaw - close)) < math.rad(50) then cost = cost + 120 end      -- not into their arms
+            if not bestC or cost < bestC then best, bestC, R.nside = yaw, cost, side end
+        end
+    end
+    R.aim, R.side, R.sideT = D.wrap(best), R.nside, now
+end
+
+-- W A S D, the way your camera looks. A thumbstick works too. nil = you aren't steering.
+function K.steer(R)
+    local cam = Workspace.CurrentCamera
+    if not cam or F.typing() then return nil end
+    local function down(k)
+        for _, row in ipairs(CurrentBindings) do
+            if row.key == k then return 0 end                         -- that one's a note
+        end
+        return UserInputService:IsKeyDown(Enum.KeyCode[k]) and 1 or 0
+    end
+    local x, z = down("D") - down("A"), down("W") - down("S")
+    if x ~= 0 or z ~= 0 then
+        local way = D.flat(cam.CFrame.LookVector) * z + D.flat(cam.CFrame.RightVector) * x
+        return way.Magnitude > 0.05 and K.yawOf(way) or nil
+    end
+    if UserInputService.KeyboardEnabled then return nil end
+    local md = D.flat(R.hum.MoveDirection)
+    if md.Magnitude < 0.2 or (md.Unit - R.sent).Magnitude < 0.02 then return nil end      -- that's where this sent you
+    return K.yawOf(md)
+end
+
+-- ---------- your legs ----------
+-- Your looping idle would cover the run the game plays, and a pose covers all
+-- of you, legs too. So the run plays twice: once under your poses, and once over
+-- them, where only LEGS of it shows. Others get every animation the way it was
+-- made, so there's no taking the legs out of a pose for them: this is a mix. A run
+-- that only has legs in it (RUN ID) is the one way to get both whole.
+function K.loadRun(R)
+    R.onlyId = K.legsId
+    local animr = R.hum:FindFirstChildOfClass("Animator")
+    if not animr then return end
+    local animate = character and character:FindFirstChild("Animate")
+    local folder = animate and animate:FindFirstChild("run")
+    local a = folder and (folder:FindFirstChild("RunAnim") or folder:FindFirstChildOfClass("Animation"))
+    local id = a and a:IsA("Animation") and tostring(a.AnimationId):match("%d+")
+    id = id or (R.hum.RigType == Enum.HumanoidRigType.R6 and "180426354" or "913376220")
+    local function load(aid, rank)
+        local ok, t = pcall(function()
+            local anim = F.newAnim()
+            anim.AnimationId = "rbxassetid://" .. aid
+            local tr = animr:LoadAnimation(anim)
+            tr.Priority, tr.Looped = rank, true
+            return tr
+        end)
+        return ok and t or nil
+    end
+    K.stopRun(R)
+    R.run, R.mix = load(id, Enum.AnimationPriority.Movement), load(id, Enum.AnimationPriority.Action4)
+    R.only = K.legsId ~= "" and load(K.legsId, Enum.AnimationPriority.Action4) or nil
+    R.rate, R.load = 1, os.clock()
+    for _, k in ipairs({ "run", "mix" }) do
+        if R[k] then
+            R[k]:Play(0.15, 0.01, 1)                                  -- never at 0: others would stop seeing it for good
+            R[k .. "W"] = 0.01
+        end
+    end
+    if R.only then K.checkLegs(K.legsId) end
+end
+
+function K.stopRun(R)
+    for _, k in ipairs({ "run", "mix", "only" }) do
+        local t = R[k]
+        R[k] = nil
+        if t then pcall(function() t:Stop(0.2); task.delay(0.5, function() pcall(t.Destroy, t) end) end) end
+    end
+end
+
+-- Is there more than legs in it? A whole run on top would hide your poses, so
+-- then it's mixed in like your own. Some games don't let you read it: then it's
+-- taken to be what you said it is.
+K.LEGS = { HumanoidRootPart = true, LowerTorso = true, LeftUpperLeg = true, LeftLowerLeg = true, LeftFoot = true,
+    RightUpperLeg = true, RightLowerLeg = true, RightFoot = true, ["Left Leg"] = true, ["Right Leg"] = true }
+function K.checkLegs(id)
+    if K.full[id] ~= nil then return end
+    K.full[id] = false
+    task.spawn(function()
+        local ok, whole = pcall(function()
+            local clip = game:GetService("KeyframeSequenceProvider"):GetKeyframeSequenceAsync("rbxassetid://" .. id)
+            for _, p in ipairs(clip:GetDescendants()) do
+                if p:IsA("Pose") and p.Weight > 0 and not K.LEGS[p.Name] then return true end
+            end
+            return false
+        end)
+        if ok and whole and F.alive then
+            K.full[id] = true
+            F.notify("CHASE: animation " .. id .. " moves more than the legs, so it's mixed in with your poses instead of covering them", "warn")
+        end
+    end)
+end
+
+function K.weigh(R, k, w, fade)
+    if not R[k] or math.abs(R[k .. "W"] - w) < 0.02 then return end
+    R[k .. "W"] = w
+    R[k]:AdjustWeight(w, fade)
+end
+
+-- v: studs/s over the ground, below 0 is backwards
+function K.legsStep(R)
+    local now, v = os.clock(), R.v
+    if R.slip and math.cos(R.aim - R.yaw) < 0 then v = -v end         -- backing away
+    local going = math.abs(v) > 1.5
+    local rate = going and math.clamp(v / 16, -1.5, 3) or 0.1
+    local only = R.only and R.only.Length > 0 and not K.full[R.onlyId]
+    if R.only and not only and R.only.Length > 0 and not R.whole then     -- not just legs: that one's your run from now on
+        R.whole = true
+        for _, k in ipairs({ "run", "mix" }) do if R[k] then R[k]:Stop(0.1) end end
+        R.run, R.mix = R.only, nil
+        R.only = nil
+        R.run.Priority = Enum.AnimationPriority.Movement
+        R.run:Play(0.15, 0.01, 1)
+        R.runW, R.rate = 0.01, 1
+    end
+    if only and not R.onlyUp then
+        R.onlyUp, R.onlyW = true, 0.01
+        R.only:Play(0.15, 0.01, 1)
+        R.rate = 1
+        if R.mix then R.mix:Stop(0.15); R.mix = nil end
+    end
+    if R.only and R.only.Length <= 0 and not R.told and now - R.load > 6 then
+        R.told = true
+        F.notify("CHASE: animation " .. R.onlyId .. " doesn't load in this game, so LEGS mixes your own run in", "warn")
+    end
+    if math.abs(rate - R.rate) > 0.04 then
+        R.rate = rate
+        for _, k in ipairs({ "run", "mix", "only" }) do
+            if R[k] and (k ~= "only" or R.onlyUp) then R[k]:AdjustSpeed(rate) end
+        end
+    end
+    K.weigh(R, "run", going and 1 or 0.01, 0.2)
+    if R.onlyUp then return K.weigh(R, "only", going and 1 or 0.01, 0.2) end
+    -- the hit of a pose is all pose; playing fast there's no time for that, and half of LEGS stays
+    local hit = now - K.noteT < 0.1
+    local w = going and K.legs or 0.01
+    if hit then w = (R.tap or 1) < 0.25 and w * 0.5 or 0.01 end
+    K.weigh(R, "mix", math.max(w, 0.01), hit and 0 or 0.15)
+    -- the two runs in step with each other
+    if R.run and R.mix and now - (R.syncT or 0) > 1 and R.run.Length > 0 then
+        R.syncT = now
+        local len = R.run.Length
+        local off = (R.run.TimePosition - R.mix.TimePosition + len / 2) % len - len / 2
+        if math.abs(off) > 0.03 then R.mix.TimePosition = R.run.TimePosition end
+    end
+end
+
+-- ---------- having your body ----------
+function K.take(root, hum)
+    local look = D.unturned(root).LookVector
+    local yaw = K.yawOf(look)
+    local v = root.AssemblyLinearVelocity
+    if K.auto == nil then K.auto = D.turnWas(hum) end
+    K.R = { root = root, hum = hum, yaw = yaw, aim = yaw, w = 0, v = math.min(D.flat(v).Magnitude, K.CAP), sent = ZERO,
+        stand = Fall.standHeight(hum, root), auto = K.auto, walk = hum.WalkSpeed, wallT = -10, ahead = math.huge, sideT = -10, fresh = true }
+    K.auto = nil
+    hum.AutoRotate = false
+    K.loadRun(K.R)
+    return K.R
+end
+
+function K.drop()
+    local R = K.R
+    K.R, K.T, K.dist = nil, nil, nil
+    if not R then return end
+    K.stopRun(R)
+    pcall(function()
+        if not R.hum.Parent then return end
+        R.hum:Move(ZERO, false)
+        R.hum.WalkSpeed, R.hum.AutoRotate = R.walk, R.auto
+    end)
+end
+
+-- you run: v studs/s the way you face
+function K.go(R, v, dt)
+    R.v = R.v + (v - R.v) * (1 - math.exp(-dt * 10))
+    if v == 0 and math.abs(R.v) < 0.6 then R.v = 0 end
+    local way = K.dir(R.slip and R.aim or R.yaw)
+    if R.v < 0 then way = way * -1 end
+    local fast = math.min(math.abs(R.v), K.CAP)
+    if fast > 0.05 then
+        if math.abs(R.hum.WalkSpeed - fast) > 0.02 then R.hum.WalkSpeed = fast end
+        R.sent = way
+        R.hum:Move(way, false)
+    else
+        R.sent = ZERO
+        R.hum:Move(ZERO, false)
+    end
+    local now = D.unturned(R.root).LookVector
+    if math.abs(D.wrap(R.yaw - K.yawOf(now))) > 0.003 or D.flip.off ~= D.flip.put then
+        R.root.CFrame = D.turned(CFrame.new(R.root.Position) * CFrame.Angles(0, R.yaw, 0))
+    end
+    K.legsStep(R)
+end
+
+-- ---------- every frame ----------
+function K.tick(dt)
+    local root, hum = S.body()
+    if K.R and K.R.root ~= root then K.drop() end
+    if not root or not hum or hum.Health <= 0 or hum.Sit or hum.PlatformStand or root.Anchored
+        or (root.AssemblyRootPart and root.AssemblyRootPart ~= root) then return K.drop() end      -- sitting, knocked down or held: on again after
+    local them, char = K.foe()
+    K.watch(char)
+    local R = K.R or K.take(root, hum)
+    if R.onlyId ~= K.legsId then                                     -- you typed another ID
+        R.whole, R.onlyUp, R.told = nil, nil, nil
+        K.loadRun(R)
+    end
+
+    local v = 0
+    if them then
+        local me = D.flat(root.Position)
+        local at, tv = K.track(dt, them)
+        local run = K.kind == "RUNNER"
+        local to, d = at, (at - me).Magnitude
+        if not run then to, d = K.path(R, at, them) end
+        K.dist = d
+        if R.fresh then
+            R.fresh = nil
+            K.want = K.fit(d)
+            K.gap = K.want
+            if run and d > 0.5 and d < 60 then R.aim = K.yawOf(me - at) end      -- off, away from them
+        end
+        K.gap = K.gap + (K.want - K.gap) * (1 - math.exp(-dt * 5))
+        if run then v = K.runner(R, dt, at, tv, d) else v = K.chaser(R, dt, to - me, tv, d) end
+    elseif K.T then
+        K.T, K.dist = nil, nil
+    end
+    K.go(R, v, dt)
+
+    local now = os.clock()
+    if now - K.sayT > 0.2 then
+        K.sayT = now
+        K.say()
+    end
+end
+
+-- Each of you answers what the other one does, and sees it late: answering it
+-- just as hard with a lot of lag, you two would rock each other back and forth.
+function K.pull(most, lagged)
+    if not K.stab then return most / 2 end
+    return math.min(most, lagged / math.max(K.lag, 0.05))
+end
+
+-- as fast as they go, and as much faster or slower as the gap needs
+function K.chaser(R, dt, way, tv, d)
+    if way.Magnitude < 1 then return 0 end
+    local dir = way.Unit
+    local off = K.turnTo(R, K.yawOf(dir), dt)
+    local v = tv:Dot(dir) + (d - K.gap) * K.pull(3, 0.5)
+    if math.abs(d - K.gap) < 0.4 and tv.Magnitude < 1 then return 0 end
+    v = math.clamp(v, -8, math.min(K.CAP, math.max(K.speed * 1.6, 20)))
+    if v > 0 then v = v * math.clamp((math.cos(off) + 0.4) / 1.3, 0.15, 1) end      -- slower while you still have to turn round
+    return v
+end
+
+-- SPEED, a bit faster when they're too close, and slower when they can't keep up
+function K.runner(R, dt, at, tv, d)
+    local now = os.clock()
+    local keys = K.steer(R)
+    if keys then R.aim, R.side = keys, nil end
+    if now - R.wallT > 0.08 then
+        R.wallT = now
+        K.avoid(R, at)
+    end
+    local off = K.turnTo(R, R.aim, dt)
+    -- off from standing still, most of the time face to face: you back away from
+    -- them while you turn round, instead of a bend that goes through them
+    if R.v < 3 and math.abs(off) > 1 then R.slip = true elseif math.abs(off) < 0.15 then R.slip = nil end
+    local need = K.gap - d
+    local v = K.speed + (need > 0 and need * K.pull(1.5, 0.22) or need * 0.4 + math.min(need + 6, 0) * 2.5)
+    v = math.clamp(v, 0, math.min(K.CAP, K.speed * 1.5))
+    if not R.slip then v = v * math.clamp((math.cos(off) + 1.2) / 2, 0.5, 1) end
+    if R.ahead < R.v * 0.25 + 2 then v = math.min(v, math.max(R.ahead * 2, 5)) end
+    -- a note of theirs you didn't hear: they're closer than you think, and that's what counts
+    if need > 0 and now - math.max(K.noteT, K.theirT) > 1 and tv.Magnitude > 3 then
+        K.want = K.want + (K.fit(d) - K.want) * (1 - math.exp(-dt * 0.3))
+    end
+    return v
+end
+
+-- ---------- on and off ----------
+function K.start()
+    if K.on then return true end
+    local root, hum = S.body()
+    if not root or not hum or hum.Health <= 0 then
+        F.notify("No character to run with", "warn")
+        return false
+    end
+    local them, char = K.foe()
+    if not them then
+        F.notify("Nobody to run with. Set your opponent on CAM, or go near someone", "warn")
+        return false
+    end
+    if legsLocked then
+        F.notify("Your legs are locked (SETTINGS, LEGS ON GROUND). Unlock them to run", "warn")
+        return false
+    end
+    if F.Scene.on then F.Scene.stop("chasing instead") end
+    D.quit()
+    if Fly.enabled then Fly.stop("chasing instead") end
+    if Ride.enabled then Ride.unlock("chasing instead") end
+    if Fall.on then Fall.stop("chasing instead") end
+    K.auto = D.turnWas(hum)                                          -- LOOK AT OPPONENT may have it now, and lets go of it once this is on
+    K.on, K.trail, K.trailOf, K.T, K.lagT = true, {}, nil, nil, -10
+    K.bound = true
+    RunService:BindToRenderStep("FNFChase", Enum.RenderPriority.Camera.Value - 1, function(dt)      -- after the game's own walking keys
+        if not K.on or dt <= 0 then return end
+        local ok, err = pcall(K.tick, math.clamp(dt, 1 / 2000, 1 / 15))
+        if not ok then
+            F.log("chase: " .. tostring(err))
+            K.stop("something went wrong", true)
+        end
+    end)
+    local name = char and char.Name or "them"
+    F.notify(K.kind == "RUNNER" and ("You run from " .. name .. ". Your notes get you further away, W A S D steers")
+        or ("You're after " .. name .. ". Your notes bring you closer"), "success")
+    K.say()
+    return true
+end
+
+function K.stop(why, quiet)
+    if not K.on then return end
+    K.on = false
+    if K.bound then
+        K.bound = false
+        pcall(function() RunService:UnbindFromRenderStep("FNFChase") end)
+    end
+    K.drop()
+    K.watch(nil)
+    K.trail, K.trailOf = {}, nil
+    if not quiet then F.notify("Chase off" .. (why and (": " .. why) or ""), "info") end
+    K.say()
+end
+
+function K.toggle()
+    if K.on then K.stop() else K.start() end
+end
+
+function K.onKey(kn)
+    if D.binding or os.clock() - D.boundT < 0.3 then return end       -- the key you're just setting
+    if kn == K.key then K.toggle() end
+end
+
+-- CHASER and RUNNER: in the middle of it too. The gap stays what it is
+function K.setKind(kind)
+    K.kind = kind
+    if K.R then
+        K.R.aim, K.R.side, K.R.via, K.R.slip = K.R.yaw, nil, nil, nil
+        if kind == "RUNNER" and K.T then
+            local off = D.flat(K.R.root.Position) - K.T.p
+            if off.Magnitude > 0.5 then K.R.aim = K.yawOf(off) end
+        end
+    end
+    K.say()
+end
+end
+
+
+-- ============================================================
 --  ARROW HUD REACTIONS
 -- ============================================================
 function F.hitArrow(dir)
@@ -19220,6 +19862,9 @@ function F.onInput(input, gameProcessed)
         -- Body movement on / off, attack, dodge
         F.Body.onKey(kn)
 
+        -- Chase on / off
+        F.Chase.onKey(kn)
+
         -- Intro / preset / cheat-sheet hotkeys
         Keys.handle(kn)
 
@@ -19348,6 +19993,7 @@ function F.setupCharacter(char)
     if Ride.enabled then Ride.unlock("respawned") end
     if F.Scene.on then F.Scene.stop("you respawned") end
     F.Body.quit("you respawned")
+    F.Chase.stop("you respawned")
     if Fly.enabled then Fly.stop("you respawned") end
     if Fall.on then Fall.stop("you respawned") end
     Result.token = Result.token + 1
@@ -26010,6 +26656,125 @@ function F.buildTab_Body(pages)
 end
 
 -- ============================================================
+-- ── CHASE TAB ──
+-- ============================================================
+function F.buildTab_Chase(pages)
+    local pg = pages["🏃 CHASE"]
+    if not pg then return end
+    local C = Color3.fromRGB
+    local K = F.Chase
+    local OFF, ON, GREEN, GREY, RED = C(35,35,55), C(230,110,40), C(60,190,120), C(160,160,160), C(255,90,90)
+    local y = 8
+
+    local function section(text, col)
+        F.makeDivider(pg, y, col); y = y + 6
+        local l = F.makeLabel(pg, text, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,20), col, Enum.TextXAlignment.Left, 12)
+        l.Font = Enum.Font.GothamBold
+        y = y + 24
+    end
+    local function help(text, h)
+        local l = F.makeLabel(pg, text, UDim2.new(0,8,0,y), UDim2.new(1,-16,0,h), C(130,130,150), Enum.TextXAlignment.Left, 9)
+        l.TextWrapped = true
+        l.TextYAlignment = Enum.TextYAlignment.Top
+        y = y + h + 4
+        return l
+    end
+    -- two to a row
+    local function slider(x, key, label, minV, maxV, fmt, mul)
+        F.makeLabel(pg, label, UDim2.new(0,x,0,y), UDim2.new(0,142,0,16), GREY, Enum.TextXAlignment.Left, 9)
+        local v = F.makeLabel(pg, string.format(fmt, K[key] * (mul or 1)), UDim2.new(0,x+142,0,y), UDim2.new(0,48,0,16),
+            C(255,80,180), Enum.TextXAlignment.Right, 9)
+        F.regText(v)
+        F.makeSlider(pg, UDim2.new(0,x,0,y+18), UDim2.new(0,190,0,12), minV, maxV, K[key], function(val)
+            K[key] = val
+            v.Text = string.format(fmt, val * (mul or 1))
+        end, { limit = K.LIMIT[key], scale = mul })
+    end
+    -- two buttons, one of them on
+    local function pair(key, a, b, click)
+        local btns = {}
+        for i, r in ipairs({ a, b }) do
+            local btn = F.makeBtn(pg, r[2], UDim2.new(0, 8 + (i-1) * 198, 0, y), UDim2.new(0,190,0,r[3] or 28), OFF, nil, r[4] or 9)
+            btns[r[1]] = btn
+            btn.MouseButton1Click:Connect(function() click(r[1]) end)
+        end
+        y = y + (a[3] or 28) + 6
+        return function()
+            for id, btn in pairs(btns) do btn.BackgroundColor3 = (K[key] == id) and ON or OFF end
+        end
+    end
+
+    local title = F.makeLabel(pg, "CHASE", UDim2.new(0,8,0,y), UDim2.new(1,-16,0,20), RED, Enum.TextXAlignment.Left, 13)
+    title.Font = Enum.Font.GothamBold
+    y = y + 22
+    help("You two run, like in a chase song. Pick what you are, and your opponent picks the other one. The chaser's notes bring them closer, the runner's notes get them further away. It's your real body, so everyone in the game sees it.", 38)
+    local onBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,250,0,32), OFF, nil, 12)
+    onBtn.MouseButton1Click:Connect(function() K.toggle() end)
+    F.makeLabel(pg, "KEY", UDim2.new(0,266,0,y), UDim2.new(0,30,0,32), GREY, Enum.TextXAlignment.Left, 10)
+    F.bodyKeyBtn(pg, K, "key", UDim2.new(0,298,0,y), UDim2.new(0,98,0,32))
+    y = y + 38
+    local paintKind = pair("kind", { "CHASER", "I'M THE CHASER", 32, 12 }, { "RUNNER", "I'M THE RUNNER", 32, 12 }, K.setKind)
+    local status = help("", 14)
+
+    section("WHO", C(0,200,255))
+    local paintWho = pair("who", { "OPPONENT", "MY OPPONENT (CAM)" }, { "CLOSEST", "WHOEVER'S CLOSEST" }, function(id)
+        K.who, K.pickT = id, -10
+        K.say()
+    end)
+    help("No opponent set? Then it's whoever's closest. They don't need the script: you keep the gap to them, and their poses count as their notes.", 26)
+
+    section("THE GAP", C(255,215,60))
+    slider(8, "near", "CLOSEST (studs)", 4, 30, "%.0f")
+    slider(206, "far", "FURTHEST (studs)", 10, 60, "%.0f")
+    y = y + 40
+    slider(8, "step", "ONE NOTE IS (studs)", 0.5, 6, "%.1f")
+    y = y + 40
+    help("Want to get right up to people? Turn CLOSEST down. Both of you should have the same numbers here.", 26)
+
+    section("RUNNING", RED)
+    slider(8, "speed", "SPEED (studs/s)", 8, Air.FAST and 120 or 40, "%.0f")
+    slider(206, "turn", "TURNING (degrees a second)", 60, 500, "%.0f")
+    y = y + 40
+    local stabBtn = F.makeBtn(pg, "", UDim2.new(0,8,0,y), UDim2.new(0,190,0,28), OFF, nil, 10)
+    stabBtn.MouseButton1Click:Connect(function() K.stab = not K.stab; K.say() end)
+    y = y + 34
+    help("STABILIZER keeps the gap right when one of you lags or gets bumped. TURNING: lower is a wider, smoother bend. The runner goes by itself: steer with W A S D, it bends away from walls and drops. The chaser follows, round corners too, and goes up to 1.6 times SPEED to catch up. Some games pull you back: lower SPEED there.", 50)
+
+    section("LEGS", C(150,140,255))
+    slider(8, "legs", "RUN SHOWS THROUGH POSES", 0, 0.8, "%.0f%%", 100)
+    F.makeLabel(pg, "RUN ID WITH ONLY LEGS IN IT", UDim2.new(0,206,0,y), UDim2.new(0,190,0,16), GREY, Enum.TextXAlignment.Left, 9)
+    local box = F.makeBox(pg, UDim2.new(0,206,0,y+16), UDim2.new(0,190,0,24), "animation ID (or empty)", K.legsId)
+    box.FocusLost:Connect(function()
+        K.legsId = (box.Text:gsub("%D", ""))
+        box.Text = K.legsId
+        if K.legsId ~= "" then F.checkAnim(K.legsId, "RUN ID") end
+    end)
+    y = y + 46
+    help("Your poses move your legs too, and others always see a pose whole. So your legs keep running by mixing your run in: higher is more legs and less pose. The hit of a pose stays all pose. With the ID of a run that only moves the legs, your poses stay whole and your legs run, for everyone who can load it.", 50)
+
+    K.refreshUI = function()
+        if not onBtn.Parent then return end
+        onBtn.Text = K.on and "CHASE: ON" or "CHASE: OFF"
+        onBtn.BackgroundColor3 = K.on and GREEN or OFF
+        stabBtn.Text = K.stab and "STABILIZER: ON" or "STABILIZER: OFF"
+        stabBtn.BackgroundColor3 = K.stab and GREEN or OFF
+        paintKind()
+        paintWho()
+        if K.on then
+            local name = K.char and K.char.Name
+            status.Text = (name and K.dist) and string.format("%s %s: %.0f studs, your notes make it %.0f", K.kind == "RUNNER" and "Running from" or "After", name, K.dist, K.want)
+                or "Nobody there: waiting for them"
+            status.TextColor3 = (name and K.dist) and C(0,200,255) or C(200,140,60)
+        else
+            status.Text = "Play notes while it's on: each one moves you " .. (K.kind == "RUNNER" and "further away" or "closer")
+            status.TextColor3 = C(130,130,150)
+        end
+    end
+    K.refreshUI()
+end
+
+
+-- ============================================================
 -- ── FLY TAB ──
 -- ============================================================
 function F.buildTab_Fly(pages)
@@ -28837,7 +29602,7 @@ function F.buildGUI()
     contentArea.Parent = main
     Funk.makeSweep(contentArea)
 
-    local tabNames   = { "📋 BINDS", "👯 COPY", "✂ CUTTER", "🎥 CAM", "🎬 INTRO", "🥊 MOVEMENT", "✈ FLY", "🎈 FLOAT", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
+    local tabNames   = { "📋 BINDS", "👯 COPY", "✂ CUTTER", "🎥 CAM", "🎬 INTRO", "🥊 MOVEMENT", "🏃 CHASE", "✈ FLY", "🎈 FLOAT", "💨 FALL", "🎛 FX", "🏆 RESULT", "✨ SHOW", "⚙ SETTINGS" }
     local pages      = {}
     local tabButtons = {}
 
@@ -28882,7 +29647,7 @@ function F.buildGUI()
     -- one tab failing to build mustn't stop the tabs after it from building
     for _, tab in ipairs({
         { "BINDS", F.buildTab_Binds }, { "COPY", F.buildTab_Copy },
-        { "CUTTER", F.buildTab_Cutter }, { "CAM", F.buildTab_Cam }, { "INTRO", F.buildTab_Intro }, { "MOVEMENT", F.buildTab_Body }, { "FLY", F.buildTab_Fly },
+        { "CUTTER", F.buildTab_Cutter }, { "CAM", F.buildTab_Cam }, { "INTRO", F.buildTab_Intro }, { "MOVEMENT", F.buildTab_Body }, { "CHASE", F.buildTab_Chase }, { "FLY", F.buildTab_Fly },
         { "FLOAT", F.buildTab_Float }, { "FALL", F.buildTab_Fall }, { "FX", F.buildTab_FX }, { "RESULT", F.buildTab_Result },
         { "SHOW", F.buildTab_Show }, { "SETTINGS", F.buildTab_Settings },
     }) do
@@ -28945,6 +29710,7 @@ function F.teardown()
     end)
 
     pcall(function() if Cutscene.active then Cutscene.exit() end end)
+    pcall(function() F.Chase.stop(nil, true); F.Chase.refreshUI = nil end)
     pcall(function() F.Body.quit(); F.Body.putAway() end)
     pcall(function() if F.Scene.on then F.Scene.stop() else F.Scene.release() end end)
     pcall(function() if Ride.enabled then Ride.unlock() end end)
