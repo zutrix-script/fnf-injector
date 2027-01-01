@@ -24,6 +24,11 @@
     longer you hold.
     Sprites are local files made by the scripts in tools/.
 
+    v7.41.1
+      * CHASE: a RUN ID made for the other kind of body (R15 or R6) moved
+        nothing and your legs stood still in the poses. Now your own run is
+        mixed in there, like without an ID.
+
     v7.41.0
       * NEW: CHASE tab (key Delete). You two run, like in a chase song. Pick
         what you are: the CHASER or the RUNNER. A chaser's notes bring them
@@ -897,7 +902,7 @@ local sectionPrevKey     = "LeftBracket"   -- [ to go prev
 -- ============================================================
 local SpacingSystem          -- ★ forward-declared so F.setupCharacter can see it
 local SPACING                -- forward-declared: the save code above its definition needs it
-local INJECTOR_VERSION = "7.41.0"   -- up here so everything can read it
+local INJECTOR_VERSION = "7.41.1"   -- up here so everything can read it
 local animTracks   = {}
 local idleTrack    = nil
 local connections  = {}
@@ -18910,7 +18915,7 @@ function K.loadRun(R)
     end
     K.stopRun(R)
     R.run, R.mix = load(id, Enum.AnimationPriority.Movement), load(id, Enum.AnimationPriority.Action4)
-    R.only = K.legsId ~= "" and load(K.legsId, Enum.AnimationPriority.Action4) or nil
+    R.only = K.legsId ~= "" and K.fits(R) and load(K.legsId, Enum.AnimationPriority.Action4) or nil
     R.rate, R.load = 1, os.clock()
     for _, k in ipairs({ "run", "mix" }) do
         if R[k] then
@@ -18934,18 +18939,37 @@ end
 -- taken to be what you said it is.
 K.LEGS = { HumanoidRootPart = true, LowerTorso = true, LeftUpperLeg = true, LeftLowerLeg = true, LeftFoot = true,
     RightUpperLeg = true, RightLowerLeg = true, RightFoot = true, ["Left Leg"] = true, ["Right Leg"] = true }
+-- And is it made for your kind of body? An R15 run moves nothing on an R6 one.
+K.PART = { LeftUpperLeg = "R15", RightUpperLeg = "R15", ["Left Leg"] = "R6", ["Right Leg"] = "R6" }
+K.body = {}
+function K.fits(R)
+    local b = K.body[K.legsId]
+    return b == nil or next(b) == nil or b[R.hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"] == true
+end
 function K.checkLegs(id)
     if K.full[id] ~= nil then return end
     K.full[id] = false
     task.spawn(function()
+        local b = {}
         local ok, whole = pcall(function()
             local clip = game:GetService("KeyframeSequenceProvider"):GetKeyframeSequenceAsync("rbxassetid://" .. id)
+            local more = false
             for _, p in ipairs(clip:GetDescendants()) do
-                if p:IsA("Pose") and p.Weight > 0 and not K.LEGS[p.Name] then return true end
+                if p:IsA("Pose") and p.Weight > 0 then
+                    if not K.LEGS[p.Name] then more = true end
+                    if K.PART[p.Name] then b[K.PART[p.Name]] = true end
+                end
             end
-            return false
+            return more
         end)
-        if ok and whole and F.alive then
+        if not (ok and F.alive) then return end
+        K.body[id] = b
+        local R = K.R
+        if R and R.onlyId == id and not K.fits(R) then
+            R.whole, R.onlyUp, R.told = nil, nil, nil
+            K.loadRun(R)
+            F.notify("CHASE: animation " .. id .. " is for " .. next(b) .. " bodies and yours isn't one here, so LEGS mixes your own run in", "warn")
+        elseif whole then
             K.full[id] = true
             F.notify("CHASE: animation " .. id .. " moves more than the legs, so it's mixed in with your poses instead of covering them", "warn")
         end
